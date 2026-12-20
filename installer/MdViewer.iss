@@ -47,6 +47,12 @@ SolidCompression=yes
 WizardStyle=modern
 ChangesAssociations=yes
 ShowLanguageDialog=auto
+; 発行元の署名 (CI だけ。workflow が /Sartifactsign=… と /DSignToolName=artifactsign を渡したときに効く)。
+; インストーラとアンインストーラの両方に付く。手元のビルドでは付かない
+#ifdef SignToolName
+SignTool={#SignToolName}
+SignedUninstaller=yes
+#endif
 
 [Languages]
 Name: "japanese"; MessagesFile: "compiler:Languages\Japanese.isl"

@@ -174,7 +174,7 @@ node --test tests/render.test.mjs
 
 - 数式 (KaTeX / MathJax) は未対応
 - 複数ファイルのタブ表示は無し (ファイルごとに別ウィンドウで起動)
-- exe は未署名のため、初回のみ SmartScreen 警告が出ることがあります
+- exe とインストーラには発行元の電子署名を付けていますが、配り始めのうちは SmartScreen 警告が出ることがあります
 - WebView2 ランタイムが無い環境 (Windows Server のクリーン環境等) では Microsoft の配布ページからの導入が必要
 
 ---
