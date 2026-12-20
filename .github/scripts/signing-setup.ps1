@@ -33,14 +33,17 @@ if (-not $signtool) { throw 'signtool.exe が見つかりません' }
 $tool = $signtool.FullName
 Write-Host "signtool: $tool"
 
-# 試しに 1 つ署名して、ログイン・権限・署名先の設定が正しいことを先に確かめる
-$probe = Join-Path $dir 'probe.exe'
-Copy-Item (Join-Path $env:WINDIR 'System32\whoami.exe') $probe
+# 試しに 1 つ署名して、ログイン・権限・署名先の設定が正しいことを先に確かめる。
+# (試す相手は署名部品の写し。もとは Microsoft の署名が入っていて、署名するとこちらの署名に置き換わる。
+#  Windows 付属のファイルは、署名し直しても Windows のカタログの署名が先に見えてしまい、確かめにならない)
+$probe = Join-Path $dir 'probe.dll'
+Copy-Item $dlib $probe
 & $tool sign /v /fd SHA256 /tr http://timestamp.acs.microsoft.com /td SHA256 /dlib $dlib /dmdf $meta $probe
 if ($LASTEXITCODE -ne 0) { throw '試しの署名に失敗しました(ログイン・権限・署名先の設定を確認)' }
 $sig = Get-AuthenticodeSignature $probe
 Write-Host "試しの署名: $($sig.Status) / $($sig.SignerCertificate.Subject)"
 if ($sig.Status -ne 'Valid') { throw "試しの署名が有効になりません: $($sig.Status) $($sig.StatusMessage)" }
+if ($sig.SignerCertificate.Subject -match 'O=Microsoft Corporation') { throw '試しの署名が、こちらの署名に置き換わっていません' }
 
 # Inno Setup 用の署名コマンド($q は引用符、$f は対象のファイル。どちらも Inno Setup が置き換える)
 $isccSign = '/Sartifactsign=$q' + $tool + '$q sign /fd SHA256 /tr http://timestamp.acs.microsoft.com /td SHA256 /dlib $q' + $dlib + '$q /dmdf $q' + $meta + '$q $f'
