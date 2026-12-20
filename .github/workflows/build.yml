@@ -4,7 +4,8 @@ name: MD Viewer (Windows build)
 #   MD Viewer (Windows 用スタンドアロン Markdown ビューア) を windows-latest で
 #   単一 exe + Inno Setup インストーラとして publish し、Artifact に添付する。
 #   タグ `v*` を push した場合は GitHub Release を作成して exe / インストーラを添付する。
-#   secret 不要。
+#   exe とインストーラには発行元の電子署名を付ける (Azure Artifact Signing。secret は不要で、
+#   このリポジトリの signing 環境からだけ署名できる)。
 
 on:
   pull_request:
@@ -26,6 +27,7 @@ concurrency:
 
 permissions:
   contents: write   # Release 作成用 (tag push 時のみ使用)
+  id-token: write   # 署名用の Azure ログイン (OIDC)
 
 jobs:
   test-renderer:
@@ -43,6 +45,10 @@ jobs:
     name: Publish MdViewer.exe (win-x64)
     runs-on: windows-latest
     needs: test-renderer
+    environment: signing
+    env:
+      # 外部 (フォーク) からの Pull Request は Azure にログインできないので、署名を省く
+      DO_SIGN: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
     steps:
       - uses: actions/checkout@v4
 
@@ -58,6 +64,30 @@ jobs:
 
       - name: Publish single-file exe
         run: dotnet publish MdViewer/MdViewer.csproj -c Release --no-build -o publish
+
+      # ---- 発行元の署名(Azure Artifact Signing)----
+      # インストーラーとアプリ本体に、発行元の電子署名を付ける。外部からの Pull Request では省く(署名なしで組み立てる)
+      - uses: actions/setup-dotnet@v4
+        if: env.DO_SIGN == 'true'
+        with:
+          dotnet-version: '10.0.x'   # 署名部品が使う (アプリのビルドは上の 8.0 で済ませてある)
+      - name: Azure にログイン(署名用)
+        if: env.DO_SIGN == 'true'
+        uses: azure/login@v2
+        with:
+          # (どれも登録の番号で、鍵ではない。ログインできるのは、このリポジトリの signing 環境からだけ)
+          client-id: 7d21baee-e240-4f02-9100-036b0955a037
+          tenant-id: 22bc728f-532a-4e97-bd16-5c05de6ebdeb
+          subscription-id: 9c006eb8-16ad-45bd-94d2-290ef794c654
+      - name: 署名の道具をそろえる
+        if: env.DO_SIGN == 'true'
+        shell: pwsh
+        run: ./.github/scripts/signing-setup.ps1
+
+      - name: Sign the exe
+        # ここで署名したものを、ポータブル版・zip・インストーラの中身のすべてに使う
+        shell: pwsh
+        run: ./.github/scripts/sign-files.ps1 publish\MdViewer.exe
 
       - name: Smoke check (exe exists, version resource)
         shell: pwsh
@@ -96,13 +126,18 @@ jobs:
         run: |
           $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
           if (-not (Test-Path $iscc)) { throw "ISCC.exe not found: $iscc" }
-          & $iscc `
+          # 署名の道具があれば、インストーラとアンインストーラにも署名させる
+          $signArgs = @()
+          if ($env:ISCC_SIGN) { $signArgs = @($env:ISCC_SIGN, '/DSignToolName=artifactsign') }
+          & $iscc @signArgs `
             "/DSourceDir=$PWD\publish" `
             "/DOutputDir=$PWD\installer-out" `
             "/DAppVersion=${{ steps.ver.outputs.version }}" `
             "/DWebView2Bootstrapper=$PWD\MicrosoftEdgeWebView2Setup.exe" `
             installer/MdViewer.iss
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed ($LASTEXITCODE)" }
           Get-ChildItem installer-out
+          ./.github/scripts/sign-files.ps1 -VerifyOnly (Get-ChildItem installer-out\MdViewer-Setup-*.exe | Select-Object -First 1).FullName
 
       - name: Upload artifact (installer)
         uses: actions/upload-artifact@v4
