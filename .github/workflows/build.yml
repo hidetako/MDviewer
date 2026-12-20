@@ -45,10 +45,11 @@ jobs:
     name: Publish MdViewer.exe (win-x64)
     runs-on: windows-latest
     needs: test-renderer
-    environment: signing
+    # 署名できるのは signing 環境だけ。Pull Request の組み立ては signing 環境に入らず、署名もしない
+    # (レビュー前のコードが、発行元の名前で署名されることがないように)
+    environment: ${{ github.event_name != 'pull_request' && 'signing' || '' }}
     env:
-      # 外部 (フォーク) からの Pull Request は Azure にログインできないので、署名を省く
-      DO_SIGN: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+      DO_SIGN: ${{ github.event_name != 'pull_request' }}
     steps:
       - uses: actions/checkout@v4
 
