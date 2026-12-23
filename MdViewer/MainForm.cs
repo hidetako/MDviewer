@@ -778,8 +778,8 @@ public sealed class MainForm : Form
 
     private void OnFormClosing(object? sender, FormClosingEventArgs e)
     {
-        // Windows の終了・再起動のときも、書きかけの内容を黙って捨てない
-        if (_dirty && e.CloseReason != CloseReason.TaskManagerClosing)
+        // Windows の終了や、他のアプリ・タスクマネージャーから閉じられたときも、書きかけの内容を黙って捨てない
+        if (_dirty)
         {
             var name = _currentPath != null ? Path.GetFileName(_currentPath) : "無題.md";
             var r = MessageBox.Show(this, $"{name} への変更を保存しますか？", "MD Viewer", MessageBoxButtons.YesNoCancel, MessageBoxIcon.Question);
