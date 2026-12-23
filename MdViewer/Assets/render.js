@@ -65,13 +65,16 @@
   }
 
   // 日本語の文字・約物 (改行をまたいでも空白を入れない文字)
-  var CJK = /[\u2E80-\u30FF\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF\uFF01-\uFF60\uFFE0-\uFFE6]/;
+  var CJK = /[\u2E80-\u30FF\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF\uFF01-\uFF60\uFFE0-\uFFE6\u{20000}-\u{3FFFF}]/u;
 
   function edgeChar(tokens, idx, step) {
     for (var i = idx + step; i >= 0 && i < tokens.length; i += step) {
       var t = tokens[i];
       if (t.type === "softbreak" || t.type === "hardbreak" || t.type === "image" || t.type === "html_inline") return "";
-      if (t.content) return step < 0 ? t.content.slice(-1) : t.content.charAt(0);
+      if (t.content) {
+        var chars = Array.from(t.content); // 「𠮷」のような 2 単位の文字を割らない
+        return chars[step < 0 ? chars.length - 1 : 0];
+      }
     }
     return "";
   }

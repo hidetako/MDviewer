@@ -72,10 +72,9 @@ button:focus-visible, #toc a:focus-visible, #doc a:focus-visible { outline: 2px 
   text-overflow: ellipsis;
   white-space: nowrap;
   direction: rtl;           /* 長いパスは先頭側を省略 */
-  text-align: left;
-  flex: 0 1 auto;
-  min-width: 0;
-  max-width: 45vw;
+  text-align: right;
+  flex: 1 1 0;              /* 残りの幅に収める。140px も残らないときだけ次の段へ */
+  min-width: 140px;
 }
 .file-label.dirty { color: var(--accent); }
 

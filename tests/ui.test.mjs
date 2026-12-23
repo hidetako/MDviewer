@@ -329,6 +329,7 @@ test("狭い窓でもツールバーのボタンがすべて画面内にある",
     const page = await open("a", { width });
     const right = await page.$$eval("#toolbar button:not(.menu button)", (b) => Math.max(...b.map((x) => x.getBoundingClientRect().right)));
     assert.ok(right <= width, `幅 ${width}: 右端 ${right}`);
+    if (width === 1100) assert.ok((await page.$eval("#toolbar", (t) => t.clientHeight)) < 50, "1 段に収まる");
     await page.close();
   }
 });

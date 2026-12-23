@@ -114,6 +114,7 @@ test("日本語どうしの改行には空白を入れない", () => {
   const html = (s) => renderer.render(s).html;
   assert.equal(html("左の\n目次で"), "<p>左の目次で</p>\n");
   assert.equal(html("できます。\n**太字**の"), "<p>できます。<strong>太字</strong>の</p>\n");
+  assert.equal(html("追記\n𠮷野家"), "<p>追記𠮷野家</p>\n");
   assert.equal(html("hello\nworld"), "<p>hello\nworld</p>\n");
   assert.equal(html("日本語\nword"), "<p>日本語\nword</p>\n");
 });
