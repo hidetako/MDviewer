@@ -34,7 +34,7 @@
   <button id="btn-pdf" title="PDF に書き出し">PDF</button>
   <span class="sep"></span>
   <div class="dropdown">
-    <button id="btn-more" title="その他">⋯</button>
+    <button id="btn-more" title="その他" aria-label="その他">⋯</button>
     <ul id="more-menu" class="menu" hidden>
       <li><button data-action="save-as">名前を付けて保存… (Ctrl+Shift+S)</button></li>
       <li class="divider"></li>
@@ -75,7 +75,8 @@
 <div id="layout">
   <nav id="toc" aria-label="目次"></nav>
   <section id="editor" hidden>
-    <textarea id="editor-text" spellcheck="false" wrap="soft" placeholder="# タイトル&#10;&#10;ここに Markdown を入力すると右側にプレビューが表示されます。&#10;Ctrl+S で保存、Ctrl+E でプレビューのみに戻ります。"></textarea>
+    <textarea id="editor-text" aria-label="Markdown の編集" spellcheck="false" wrap="soft" placeholder="# タイトル&#10;&#10;ここに Markdown を入力すると右側にプレビューが表示されます。&#10;Ctrl+S で保存、Ctrl+E でプレビューのみに戻ります。"></textarea>
+    <div id="editor-mirror" aria-hidden="true"></div>
   </section>
   <main id="content" tabindex="0">
     <article id="doc" class="markdown-body">
@@ -83,14 +84,15 @@
         <h1>MD Viewer</h1>
         <p>Markdown ファイルをここにドラッグ&amp;ドロップ、<br>または「開く」ボタン (Ctrl+O) で選択してください。</p>
         <p>「新規」(Ctrl+N) で新しい Markdown を書き始めることもできます。</p>
-        <p class="hint">.md ファイルを右クリック → 「プログラムから開く」で MdViewer.exe を選ぶと、<br>ダブルクリックで開けるようになります。</p>
+        <div id="start-recent" hidden></div>
+        <p class="hint">.md ファイルを右クリックし、「プログラムから開く」で MD Viewer を選ぶと、<br>次からダブルクリックで開けます。</p>
       </div>
     </article>
   </main>
 </div>
 
 <div id="drop-overlay" hidden>ここにドロップして開く</div>
-<div id="toast" hidden></div>
+<div id="toast" role="status" hidden></div>
 
 <script src="vendor/markdown-it.min.js"></script>
 <script src="vendor/markdown-it-task-lists.min.js"></script>

@@ -13,9 +13,9 @@ Web アプリではなく、各 PC に `MdViewer.exe` を 1 つ置くだけで�
 
 ## スクリーンショット
 
-| ライトテーマ + 目次 | ダークテーマ (コード / mermaid 図) | ページ内検索 |
-|---|---|---|
-| ![ライト](https://raw.githubusercontent.com/hidetako/MDviewer/main/docs/images/preview-1-light.png) | ![ダーク](https://raw.githubusercontent.com/hidetako/MDviewer/main/docs/images/preview-2-dark.png) | ![検索](https://raw.githubusercontent.com/hidetako/MDviewer/main/docs/images/preview-3-search.png) |
+| ライトテーマ + 目次 | ダークテーマ (コード / mermaid 図) | ページ内検索 | 編集 + プレビュー |
+|---|---|---|---|
+| ![ライト](https://raw.githubusercontent.com/hidetako/MDviewer/main/docs/images/preview-1-light.png) | ![ダーク](https://raw.githubusercontent.com/hidetako/MDviewer/main/docs/images/preview-2-dark.png) | ![検索](https://raw.githubusercontent.com/hidetako/MDviewer/main/docs/images/preview-3-search.png) | ![編集](https://raw.githubusercontent.com/hidetako/MDviewer/main/docs/images/preview-4-edit.png) |
 
 ---
 
@@ -77,10 +77,14 @@ Web アプリではなく、各 PC に `MdViewer.exe` を 1 つ置くだけで�
 
 - **編集** (`Ctrl+E`) で左にテキストエディタ、右にライブプレビューの分割表示になります。入力すると 0.15 秒後にプレビューが更新されます
 - **新規** (`Ctrl+N`) は空の文書を編集モードで開きます。`Ctrl+S` で名前を付けて保存
+- 編集欄をスクロールすると、プレビューも同じ場所を映します。編集モードの切り替えでも、読んでいた場所を保ちます
 - 保存時は元ファイルの文字コード (UTF-8 / UTF-8 BOM / UTF-16 / Shift_JIS) と改行コード (CRLF / LF) を維持します。新規ファイルは UTF-8 (BOM 無し)・CRLF
 - 未保存の変更があるとタイトルとパス表示に `*` が付き、別ファイルを開く・閉じる・再読込の前に「保存 / 破棄 / キャンセル」を確認します
 - 編集中に他のアプリが同じファイルを書き換えた場合は自動再読込せず通知のみ行います (`F5` で読み直し)
-- エディタでは `Tab` がスペース 2 つになります。見出し・表・コードなどの記法は Markdown のまま入力してください
+- Shift_JIS の文書に、絵文字など Shift_JIS に無い文字を書き足したときは、UTF-8 に変えて保存するか確認します
+- 開いたあとに他のアプリで変更されたファイルへ上書きするときも、保存前に確認します
+- `Tab` で字下げ、`Shift+Tab` で戻します (複数行を選べばまとめて)。箇条書きの行で `Enter` を押すと次の項目が用意され、空の項目で押すと終わります
+- 見出し・表・コードなどの記法は Markdown のまま入力してください
 
 ### 自動更新
 
@@ -106,7 +110,7 @@ Web アプリではなく、各 PC に `MdViewer.exe` を 1 つ置くだけで�
 
 - `http(s)://` の外部リンク → **既定ブラウザ** で開く (ビューア内では遷移しない)
 - 相対パスの `.md` リンク → ビューア内で開く (`#見出し` 指定も可)
-- 相対パスの画像 → 文書と同じフォルダ基準で表示
+- 相対パスの画像 → 文書のフォルダを基準に表示。`../images/` のような上の階層 (3 階層まで) や、HTML の `<img src="…">` にも対応
 - PDF / 画像 / Office 文書への相対リンク → 関連付けアプリで開く。実行ファイル等は安全のため開かない
 
 ---
@@ -132,7 +136,9 @@ MDviewer/
 │     ├─ render.js                        # Markdown→HTML 純粋ロジック (Node テスト対象)
 │     └─ vendor/                          # markdown-it, highlight.js, mermaid, DOMPurify, github-markdown-css
 ├─ installer/MdViewer.iss    # Inno Setup インストーラ定義 (CI の windows-latest でコンパイル)
-├─ tests/render.test.mjs     # node --test (依存なし)
+├─ tests/render.test.mjs     # 変換のテスト (依存なし)
+├─ tests/ui.test.mjs         # 画面操作のテスト (playwright-core + Chrome)
+├─ tests/windows-smoke.mjs   # 本物の MdViewer.exe を動かす通しテスト (CI の Windows で実行)
 ├─ samples/sample.md         # 動作確認用
 └─ README.md
 ```
@@ -153,7 +159,12 @@ dotnet publish MdViewer/MdViewer.csproj -c Release -o publish
 
 ```bash
 node --test tests/render.test.mjs
+
+npm install --no-save --no-package-lock --ignore-scripts playwright-core@1.56.1
+UI_BROWSER_CHANNEL=chrome node --test tests/ui.test.mjs
 ```
+
+`tests/windows-smoke.mjs` は CI が Windows 上で実行します。開く・編集・保存・文字コード・ドロップ・PDF・終了時の確認を、組み上がった exe で確かめます。
 
 ### CI / リリース
 

@@ -31,10 +31,15 @@ public sealed class MainForm : Form
     private string? _currentPath;
     private string _currentEncoding = "UTF-8";
     private string _currentNewline = "\r\n";
+    private DateTime _currentStamp;    // 読み込み・保存した時点の更新日時。これと違えば外部で変更されている
+    private bool _currentLossy;        // 文字コードを確定できていない (上書きすると壊すおそれ)
+    private string _docBase = "";      // 仮想ホスト上での文書フォルダの位置
+    private int _reloadRetry;
+    private bool _hasDocument;
     private bool _dirty;
     private bool _externalChangeNotified;
-    private DateTime _suppressWatchUntil = DateTime.MinValue;
-    private Action? _afterSave; // 「保存してから○○」の○○
+    private Action? _afterSave;        // 「保存してから○○」の○○
+    private Action? _afterSaveCanceled;
     private FileSystemWatcher? _watcher;
     private bool _webReady;
 
@@ -48,24 +53,14 @@ public sealed class MainForm : Form
         RestoreWindowBounds();
         TrySetIcon();
 
-        AllowDrop = true;
-        DragEnter += OnDragEnter;
-        DragDrop += OnDragDrop;
-
         _web.Dock = DockStyle.Fill;
-        // ドロップはホスト (WinForms) 側で受ける → フルパスが取れる。
-        // WebView2 側が OLE drop target を登録しなければ、OLE は親ウィンドウ (この Form) の drop target を探す。
-        _web.AllowExternalDrop = false;
-        ((Control)_web).AllowDrop = true; // WebView2 は AllowDrop を読み取り専用で隠しているため基底 Control 経由で設定
-        _web.DragEnter += OnDragEnter;
-        _web.DragDrop += OnDragDrop;
         Controls.Add(_web);
 
         _reloadTimer.Tick += (_, _) =>
         {
             _reloadTimer.Stop();
             if (_currentPath == null || !File.Exists(_currentPath)) return;
-            if (DateTime.UtcNow < _suppressWatchUntil) return; // 自分の保存による変更通知
+            if (File.GetLastWriteTimeUtc(_currentPath) == _currentStamp) return; // 自分の保存による通知など、中身は同じ
             if (_dirty)
             {
                 // 編集中の内容を外部変更で上書きしない
@@ -81,6 +76,13 @@ public sealed class MainForm : Form
 
         Load += async (_, _) => await InitializeWebViewAsync();
         FormClosing += OnFormClosing;
+        Activated += (_, _) =>
+        {
+            // 他のウィンドウで開いたファイルも「最近」に出す
+            if (!_webReady) return;
+            _settings.Reload();
+            Post(new { type = "recent", recent = _settings.Recent });
+        };
     }
 
     // ------------------------------------------------------------------ WebView2 init
@@ -104,7 +106,6 @@ public sealed class MainForm : Form
             var userData = Path.Combine(AssetStore.LocalAppDir, "WebView2");
             var env = await CoreWebView2Environment.CreateAsync(null, userData, new CoreWebView2EnvironmentOptions { Language = "ja" });
             await _web.EnsureCoreWebView2Async(env);
-            _web.AllowExternalDrop = false;
         }
         catch (WebView2RuntimeNotFoundException)
         {
@@ -156,7 +157,10 @@ public sealed class MainForm : Form
         // アプリ内ページ以外へのトップレベル遷移は全て阻止 (外部リンクは OS ブラウザへ)
         if (Uri.TryCreate(e.Uri, UriKind.Absolute, out var uri) &&
             string.Equals(uri.Host, AppHost, StringComparison.OrdinalIgnoreCase))
+        {
+            if (uri.AbsolutePath != "/index.html") e.Cancel = true;
             return;
+        }
         e.Cancel = true;
         OpenExternal(e.Uri);
     }
@@ -170,6 +174,34 @@ public sealed class MainForm : Form
         catch { return; }
         if (string.IsNullOrEmpty(json)) return;
 
+        var files = e.AdditionalObjects.OfType<CoreWebView2File>().Select(f => f.Path).ToArray();
+        // ダイアログを出す処理があるので、WebView2 のイベントから抜けてから実行する (イベント中の入れ子は非対応)
+        BeginInvoke(() =>
+        {
+            // ダイアログを出している間に届いた操作で、もう 1 つダイアログを重ねない
+            var command = JsonType(json) is not ("dirty" or "settings");
+            if (_handling && command) return;
+            var outer = _handling;
+            _handling = true;
+            try { HandleWebMessage(json, files); }
+            finally { _handling = outer; }
+        });
+    }
+
+    private bool _handling;
+
+    private static string? JsonType(string json)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(json);
+            return doc.RootElement.TryGetProperty("type", out var t) ? t.GetString() : null;
+        }
+        catch (JsonException) { return null; }
+    }
+
+    private void HandleWebMessage(string json, string[] files)
+    {
         JsonDocument doc;
         try { doc = JsonDocument.Parse(json); }
         catch { return; }
@@ -200,8 +232,8 @@ public sealed class MainForm : Form
                 case "skipUpdate":
                     if (_pendingUpdate != null)
                     {
-                        _settings.SkippedVersion = _pendingUpdate.TagName;
-                        _settings.Save();
+                        var skipped = _pendingUpdate.TagName;
+                        _settings.Update(s => s.SkippedVersion = skipped);
                         _pendingUpdate = null;
                     }
                     break;
@@ -221,6 +253,9 @@ public sealed class MainForm : Form
                 case "reload":
                     if (_currentPath != null)
                         ConfirmDiscardThen(() => OpenFile(_currentPath!, keepScroll: true), discardPrompt: true);
+                    break;
+                case "drop":
+                    OnFilesDropped(files);
                     break;
                 case "new":
                     ConfirmDiscardThen(NewDocument);
@@ -244,17 +279,23 @@ public sealed class MainForm : Form
                     break;
                 case "print":
                     try { _web.CoreWebView2.ShowPrintUI(CoreWebView2PrintDialogKind.Browser); }
-                    catch (Exception ex) { Toast("印刷ダイアログを開けませんでした: " + ex.Message); }
+                    catch (Exception ex)
+                    {
+                        Post(new { type = "printDone" });
+                        Toast("印刷ダイアログを開けませんでした: " + ex.Message);
+                    }
                     break;
                 case "pdf":
+                    ChoosePdfPath();
+                    break;
+                case "pdfReady":
                     _ = ExportPdfAsync();
                     break;
                 case "settings":
                     if (root.TryGetProperty("settings", out var st)) ApplySettingsFromWeb(st);
                     break;
                 case "clearRecent":
-                    _settings.Recent.Clear();
-                    _settings.Save();
+                    _settings.Update(s => s.Recent.Clear());
                     Post(new { type = "recent", recent = _settings.Recent });
                     break;
                 case "register":
@@ -265,7 +306,8 @@ public sealed class MainForm : Form
                     catch (Exception ex) { Toast("解除に失敗しました: " + ex.Message); }
                     break;
                 case "openFolder":
-                    if (_currentPath != null && File.Exists(_currentPath))
+                    if (_currentPath == null || !File.Exists(_currentPath)) Toast("保存済みのファイルを開いているときに使えます");
+                    else
                         Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{_currentPath}\"") { UseShellExecute = false });
                     break;
                 case "clipboard":
@@ -298,11 +340,13 @@ public sealed class MainForm : Form
 
     private void ApplySettingsFromWeb(JsonElement st)
     {
-        if (st.TryGetProperty("theme", out var th) && th.GetString() is "light" or "dark") _settings.Theme = th.GetString()!;
-        if (st.TryGetProperty("zoom", out var z) && z.TryGetDouble(out var zoom) && zoom is >= 0.5 and <= 3) _settings.Zoom = zoom;
-        if (st.TryGetProperty("tocVisible", out var tv) && (tv.ValueKind == JsonValueKind.True || tv.ValueKind == JsonValueKind.False)) _settings.TocVisible = tv.GetBoolean();
-        if (st.TryGetProperty("updateCheck", out var uc) && (uc.ValueKind == JsonValueKind.True || uc.ValueKind == JsonValueKind.False)) _settings.UpdateCheck = uc.GetBoolean();
-        _settings.Save();
+        _settings.Update(s =>
+        {
+            if (st.TryGetProperty("theme", out var th) && th.GetString() is ("light" or "dark") and var theme) s.Theme = theme;
+            if (st.TryGetProperty("zoom", out var z) && z.TryGetDouble(out var zoom) && zoom is >= 0.5 and <= 3) s.Zoom = zoom;
+            if (st.TryGetProperty("tocVisible", out var tv) && tv.ValueKind is JsonValueKind.True or JsonValueKind.False) s.TocVisible = tv.GetBoolean();
+            if (st.TryGetProperty("updateCheck", out var uc) && uc.ValueKind is JsonValueKind.True or JsonValueKind.False) s.UpdateCheck = uc.GetBoolean();
+        });
     }
 
     private void Post(object message)
@@ -359,16 +403,24 @@ public sealed class MainForm : Form
         var progress = new Progress<double>(p => Post(new { type = "updateProgress", percent = (int)Math.Round(p * 100) }));
         try
         {
-            var restart = await UpdateService.DownloadAndApplyAsync(info, _currentPath, progress, _updateCts.Token);
-            if (restart)
-            {
-                _settings.Save();
-                Close(); // インストーラ / 新 exe が再起動する
-            }
+            var file = await UpdateService.DownloadAsync(info, progress, _updateCts.Token);
+            // 適用するとアプリが閉じるので、書きかけの内容があれば先に保存するか確かめる
+            ConfirmDiscardThen(
+                () =>
+                {
+                    try
+                    {
+                        UpdateService.Apply(info, file, _currentPath);
+                        _dirty = false;
+                        Close(); // インストーラ / 新 exe が再起動する
+                    }
+                    catch (Exception ex) { Post(new { type = "updateFailed", message = ex.Message }); }
+                },
+                onCancel: () => Post(new { type = "updateFailed", message = "", canceled = true }));
         }
         catch (OperationCanceledException)
         {
-            Post(new { type = "updateFailed", message = "更新を中止しました" });
+            Post(new { type = "updateFailed", message = "", canceled = true });
         }
         catch (Exception ex)
         {
@@ -411,17 +463,17 @@ public sealed class MainForm : Form
         if (!File.Exists(full))
         {
             Post(new { type = "error", message = "ファイルが見つかりません:\n" + full });
-            _settings.Recent.RemoveAll(p => string.Equals(p, full, StringComparison.OrdinalIgnoreCase));
-            _settings.Save();
+            _settings.Update(s => s.Recent.RemoveAll(p => string.Equals(p, full, StringComparison.OrdinalIgnoreCase)));
             Post(new { type = "recent", recent = _settings.Recent });
             return;
         }
 
-        string text, encodingName;
-        try { (text, encodingName) = TextFile.Read(full); }
-        catch (IOException)
+        TextFile.Loaded file;
+        try { file = TextFile.Read(full); }
+        catch (IOException) when (keepScroll && _reloadRetry < 10)
         {
-            // エディタ保存直後のロック競合 → 少し待って再試行
+            // 自動再読込が他アプリの保存と重なった → 少し待って再試行
+            _reloadRetry++;
             _reloadTimer.Stop();
             _reloadTimer.Start();
             return;
@@ -433,18 +485,19 @@ public sealed class MainForm : Form
         }
 
         var dir = Path.GetDirectoryName(full) ?? full;
-        var core = _web.CoreWebView2;
-        try { core.ClearVirtualHostNameToFolderMapping(DocHost); } catch { }
-        core.SetVirtualHostNameToFolderMapping(DocHost, dir, CoreWebView2HostResourceAccessKind.DenyCors);
+        MapDocumentFolder(dir);
 
         _currentPath = full;
-        _currentEncoding = encodingName.StartsWith("UTF-8 (", StringComparison.Ordinal) ? "UTF-8" : encodingName;
-        _currentNewline = TextFile.DetectNewline(text);
+        _currentEncoding = file.EncodingName;
+        _currentLossy = file.Lossy;
+        _currentStamp = file.Stamp;
+        _currentNewline = TextFile.DetectNewline(file.Text);
+        _reloadRetry = 0;
+        _hasDocument = true;
         _dirty = false;
         _externalChangeNotified = false;
         UpdateTitle();
-        _settings.TouchRecent(full);
-        _settings.Save();
+        _settings.Update(s => s.TouchRecent(full));
 
         Post(new
         {
@@ -452,14 +505,36 @@ public sealed class MainForm : Form
             path = full,
             name = Path.GetFileName(full),
             dir,
-            text,
-            encoding = encodingName,
+            @base = _docBase,
+            text = file.Text,
+            encoding = file.EncodingName,
             keepScroll,
             anchor,
         });
+        if (file.Lossy) Toast("文字コードを確定できませんでした。一部の文字が正しく表示されていない可能性があります");
         Post(new { type = "recent", recent = _settings.Recent });
 
         WatchFile(full);
+    }
+
+    /// <summary>
+    /// 文書のフォルダを仮想ホストに割り当てる。「../images/a.png」のような上の階層の画像も出せるように
+    /// 最大 3 階層上を起点にする (ドライブ直下までは広げない)。
+    /// </summary>
+    private void MapDocumentFolder(string dir)
+    {
+        var root = new DirectoryInfo(dir);
+        var below = new List<string>();
+        while (below.Count < 3 && root.Parent?.Parent != null)
+        {
+            below.Insert(0, Uri.EscapeDataString(root.Name));
+            root = root.Parent;
+        }
+        _docBase = string.Concat(below.Select(n => n + "/"));
+
+        var core = _web.CoreWebView2;
+        try { core.ClearVirtualHostNameToFolderMapping(DocHost); } catch { }
+        core.SetVirtualHostNameToFolderMapping(DocHost, root.FullName, CoreWebView2HostResourceAccessKind.DenyCors);
     }
 
     private void OpenRelative(string href)
@@ -479,7 +554,7 @@ public sealed class MainForm : Form
         var ext = Path.GetExtension(target).ToLowerInvariant();
         if (File.Exists(target) && MarkdownExtensions.Contains(ext))
         {
-            OpenFile(target, anchor: anchor);
+            ConfirmDiscardThen(() => OpenFile(target, anchor: anchor));
         }
         else if (Directory.Exists(target))
         {
@@ -518,6 +593,10 @@ public sealed class MainForm : Form
         _currentPath = null;
         _currentEncoding = "UTF-8";
         _currentNewline = "\r\n";
+        _currentLossy = false;
+        _docBase = "";
+        try { _web.CoreWebView2.ClearVirtualHostNameToFolderMapping(DocHost); } catch { }
+        _hasDocument = true;
         _dirty = false;
         _externalChangeNotified = false;
         UpdateTitle();
@@ -527,7 +606,32 @@ public sealed class MainForm : Form
     /// <summary>Web から受け取った本文を保存する。パス未定 (新規) または saveAs ならダイアログ。</summary>
     private void SaveDocument(string text, bool saveAs)
     {
+        if (!TrySaveDocument(text, saveAs))
+        {
+            var canceled = _afterSaveCanceled;
+            _afterSave = null;
+            _afterSaveCanceled = null;
+            canceled?.Invoke();
+            return;
+        }
+        var next = _afterSave;
+        _afterSave = null;
+        _afterSaveCanceled = null;
+        next?.Invoke();
+    }
+
+    private bool TrySaveDocument(string text, bool saveAs)
+    {
         var target = _currentPath;
+        if (!saveAs && target != null && _currentLossy)
+        {
+            var r = MessageBox.Show(this,
+                "このファイルは文字コードを確定できませんでした。\n上書きすると元の内容を壊すおそれがあるため、別の名前で保存します。",
+                "MD Viewer", MessageBoxButtons.OKCancel, MessageBoxIcon.Warning);
+            if (r != DialogResult.OK) return false;
+            saveAs = true;
+        }
+
         if (saveAs || target == null)
         {
             using var dlg = new SaveFileDialog
@@ -537,66 +641,89 @@ public sealed class MainForm : Form
                 DefaultExt = "md",
                 AddExtension = true,
                 OverwritePrompt = true,
-                FileName = target != null ? Path.GetFileName(target) : "無題.md",
+                FileName = target != null ? Path.GetFileName(target) : SuggestFileName(text),
                 InitialDirectory = target != null
                     ? Path.GetDirectoryName(target)
-                    : (_settings.Recent.FirstOrDefault() is { } r && Directory.Exists(Path.GetDirectoryName(r)) ? Path.GetDirectoryName(r) : Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments)),
+                    : (_settings.Recent.FirstOrDefault() is { } recent && Directory.Exists(Path.GetDirectoryName(recent)) ? Path.GetDirectoryName(recent) : Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments)),
             };
-            if (dlg.ShowDialog(this) != DialogResult.OK) { _afterSave = null; return; }
+            if (dlg.ShowDialog(this) != DialogResult.OK) return false;
             target = dlg.FileName;
+        }
+
+        var pathChanged = !string.Equals(target, _currentPath, StringComparison.OrdinalIgnoreCase);
+        if (!pathChanged && File.Exists(target) && File.GetLastWriteTimeUtc(target) != _currentStamp)
+        {
+            var r = MessageBox.Show(this,
+                $"{Path.GetFileName(target)} は、開いたあとに他のアプリで変更されています。\nこの内容で上書きしますか？",
+                "MD Viewer", MessageBoxButtons.OKCancel, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2);
+            if (r != DialogResult.OK) return false;
         }
 
         // 改行コードを元ファイルに合わせる (textarea は常に \n)
         var normalized = text.Replace("\r\n", "\n");
         if (_currentNewline == "\r\n") normalized = normalized.Replace("\n", "\r\n");
 
+        var encoding = _currentLossy ? "UTF-8" : _currentEncoding;
+        if (TextFile.FirstUnencodable(normalized, encoding) is { } bad)
+        {
+            var r = MessageBox.Show(this,
+                $"「{bad}」など、このファイルの文字コード ({encoding}) では保存できない文字が含まれています。\n\nUTF-8 に変えて保存しますか？",
+                "MD Viewer", MessageBoxButtons.OKCancel, MessageBoxIcon.Warning);
+            if (r != DialogResult.OK) return false;
+            encoding = "UTF-8";
+        }
+
         try
         {
-            _suppressWatchUntil = DateTime.UtcNow.AddSeconds(2);
-            TextFile.Write(target, normalized, _currentEncoding);
+            TextFile.Write(target, normalized, encoding);
         }
         catch (Exception ex)
         {
-            _afterSave = null;
             MessageBox.Show(this, "保存に失敗しました。\n\n" + target + "\n" + ex.Message, "MD Viewer", MessageBoxButtons.OK, MessageBoxIcon.Error);
-            return;
+            return false;
         }
 
-        var pathChanged = !string.Equals(target, _currentPath, StringComparison.OrdinalIgnoreCase);
         _currentPath = target;
+        _currentEncoding = encoding;
+        _currentLossy = false;
+        _currentStamp = File.GetLastWriteTimeUtc(target);
         _dirty = false;
         _externalChangeNotified = false;
         UpdateTitle();
         if (pathChanged)
         {
-            var dir = Path.GetDirectoryName(target) ?? target;
-            var core = _web.CoreWebView2;
-            try { core.ClearVirtualHostNameToFolderMapping(DocHost); } catch { }
-            core.SetVirtualHostNameToFolderMapping(DocHost, dir, CoreWebView2HostResourceAccessKind.DenyCors);
+            MapDocumentFolder(Path.GetDirectoryName(target) ?? target);
             WatchFile(target);
         }
-        _settings.TouchRecent(target);
-        _settings.Save();
-        Post(new { type = "saved", path = target, name = Path.GetFileName(target), dir = Path.GetDirectoryName(target), encoding = _currentEncoding });
+        _settings.Update(s => s.TouchRecent(target));
+        Post(new { type = "saved", path = target, name = Path.GetFileName(target), dir = Path.GetDirectoryName(target), @base = _docBase, encoding });
         Post(new { type = "recent", recent = _settings.Recent });
         Toast("保存しました: " + Path.GetFileName(target));
+        return true;
+    }
 
-        var next = _afterSave;
-        _afterSave = null;
-        next?.Invoke();
+    /// <summary>新規文書のファイル名の候補。最初の見出しがあればそれを使う。</summary>
+    private static string SuggestFileName(string text)
+    {
+        var heading = text.Split('\n').FirstOrDefault(l => l.StartsWith("# ", StringComparison.Ordinal));
+        if (heading == null) return "無題.md";
+        var name = string.Concat(heading[2..].Trim().Split(Path.GetInvalidFileNameChars())).Trim(' ', '.');
+        if (name.Length > 60) name = name[..60];
+        return name.Length > 0 ? name + ".md" : "無題.md";
     }
 
     /// <summary>
     /// 未保存の変更があれば「保存 / 破棄 / キャンセル」を確認してから next を実行する。
     /// 保存を選んだ場合は Web に本文を要求し、保存完了後に next を実行する。
     /// </summary>
-    private void ConfirmDiscardThen(Action next, bool discardPrompt = false)
+    private void ConfirmDiscardThen(Action next, bool discardPrompt = false, Action? onCancel = null)
     {
         if (!_dirty) { next(); return; }
         if (discardPrompt)
         {
             var r0 = MessageBox.Show(this, "編集中の内容を破棄して読み直しますか？", "MD Viewer", MessageBoxButtons.OKCancel, MessageBoxIcon.Question);
             if (r0 == DialogResult.OK) { _dirty = false; next(); }
+            else onCancel?.Invoke();
             return;
         }
         var name = _currentPath != null ? Path.GetFileName(_currentPath) : "無題.md";
@@ -605,18 +732,23 @@ public sealed class MainForm : Form
         {
             case DialogResult.Yes:
                 _afterSave = next;
+                _afterSaveCanceled = onCancel;
                 Post(new { type = "requestSave" });
                 break;
             case DialogResult.No:
                 _dirty = false;
                 next();
                 break;
+            default:
+                onCancel?.Invoke();
+                break;
         }
     }
 
     private void OnFormClosing(object? sender, FormClosingEventArgs e)
     {
-        if (_dirty && e.CloseReason is CloseReason.UserClosing or CloseReason.None)
+        // Windows の終了・再起動のときも、書きかけの内容を黙って捨てない
+        if (_dirty && e.CloseReason != CloseReason.TaskManagerClosing)
         {
             var name = _currentPath != null ? Path.GetFileName(_currentPath) : "無題.md";
             var r = MessageBox.Show(this, $"{name} への変更を保存しますか？", "MD Viewer", MessageBoxButtons.YesNoCancel, MessageBoxIcon.Question);
@@ -635,6 +767,7 @@ public sealed class MainForm : Form
 
     private void UpdateTitle()
     {
+        if (!_hasDocument && !_dirty) { Text = "MD Viewer"; return; }
         var name = _currentPath != null ? Path.GetFileName(_currentPath) : "無題.md";
         Text = (_dirty ? "*" : "") + name + " — MD Viewer";
     }
@@ -667,9 +800,12 @@ public sealed class MainForm : Form
 
     // ------------------------------------------------------------------ PDF
 
-    private async Task ExportPdfAsync()
+    private string? _pdfPath;
+
+    /// <summary>保存先を決めてから、画面側に印刷用の表示 (白地) を用意させる。整うと pdfReady が届く。</summary>
+    private void ChoosePdfPath()
     {
-        if (_currentPath == null) { Toast("先にファイルを開いてください"); return; }
+        if (_currentPath == null) { Toast("先にファイルを開くか、保存してください"); return; }
         using var dlg = new SaveFileDialog
         {
             Title = "PDF に書き出し",
@@ -679,21 +815,35 @@ public sealed class MainForm : Form
             OverwritePrompt = true,
         };
         if (dlg.ShowDialog(this) != DialogResult.OK) return;
+        _pdfPath = dlg.FileName;
+        Post(new { type = "preparePdf" });
+    }
 
+    private async Task ExportPdfAsync()
+    {
+        if (_pdfPath is not { } path) return;
+        _pdfPath = null;
+        const string failed = "PDF を保存できませんでした。同じ名前の PDF を他のアプリで開いていないか確かめてください";
         try
         {
             var core = _web.CoreWebView2;
             var ps = core.Environment.CreatePrintSettings();
+            ps.PageWidth = 8.27; ps.PageHeight = 11.69; // A4 (既定は米国の Letter)
             ps.ShouldPrintBackgrounds = true;
             ps.MarginTop = 0.5; ps.MarginBottom = 0.5; ps.MarginLeft = 0.5; ps.MarginRight = 0.5;
-            ps.HeaderTitle = Path.GetFileName(_currentPath);
+            ps.HeaderTitle = Path.GetFileName(_currentPath) ?? "";
+            ps.FooterUri = ""; // 内部のアドレスを載せない
             ps.ShouldPrintHeaderAndFooter = true;
-            var ok = await core.PrintToPdfAsync(dlg.FileName, ps);
-            Toast(ok ? "PDF を保存しました: " + dlg.FileName : "PDF の保存に失敗しました");
+            var ok = await core.PrintToPdfAsync(path, ps);
+            Toast(ok ? "PDF を保存しました: " + path : failed);
         }
         catch (Exception ex)
         {
-            Toast("PDF の保存に失敗しました: " + ex.Message);
+            Toast(failed + "\n" + ex.Message);
+        }
+        finally
+        {
+            Post(new { type = "printDone" });
         }
     }
 
@@ -721,18 +871,12 @@ public sealed class MainForm : Form
 
     // ------------------------------------------------------------------ drag & drop
 
-    private static void OnDragEnter(object? sender, DragEventArgs e)
+    /// <summary>画面 (WebView2) に落とされたファイル。パスは WebView2 が渡してくれる。</summary>
+    private void OnFilesDropped(string[] files)
     {
-        e.Effect = e.Data?.GetDataPresent(DataFormats.FileDrop) == true ? DragDropEffects.Copy : DragDropEffects.None;
-    }
-
-    private void OnDragDrop(object? sender, DragEventArgs e)
-    {
-        if (e.Data?.GetData(DataFormats.FileDrop) is string[] files && files.Length > 0)
-        {
-            var first = files.FirstOrDefault(f => MarkdownExtensions.Contains(Path.GetExtension(f).ToLowerInvariant())) ?? files[0];
-            OpenFile(first);
-        }
+        if (files.Length == 0) return;
+        var first = files.FirstOrDefault(f => MarkdownExtensions.Contains(Path.GetExtension(f).ToLowerInvariant())) ?? files[0];
+        ConfirmDiscardThen(() => OpenFile(first));
     }
 
     // ------------------------------------------------------------------ window state
@@ -742,7 +886,7 @@ public sealed class MainForm : Form
         var w = _settings.Window;
         var size = new Size(Math.Max(w.Width, MinimumSize.Width), Math.Max(w.Height, MinimumSize.Height));
         Size = size;
-        if (w.X >= 0 && w.Y >= 0)
+        if (w.X != -1 || w.Y != -1) // 左や上に並べたモニターでは負の座標になる
         {
             var rect = new Rectangle(w.X, w.Y, size.Width, size.Height);
             if (Screen.AllScreens.Any(sc => sc.WorkingArea.IntersectsWith(rect)))
@@ -758,11 +902,9 @@ public sealed class MainForm : Form
 
     private void SaveWindowBounds()
     {
-        var w = _settings.Window;
-        w.Maximized = WindowState == FormWindowState.Maximized;
         var b = WindowState == FormWindowState.Normal ? Bounds : RestoreBounds;
-        w.X = b.X; w.Y = b.Y; w.Width = b.Width; w.Height = b.Height;
-        _settings.Save();
+        var maximized = WindowState == FormWindowState.Maximized;
+        _settings.Update(s => s.Window = new AppSettings.WindowState { X = b.X, Y = b.Y, Width = b.Width, Height = b.Height, Maximized = maximized });
     }
 
     private void TrySetIcon()

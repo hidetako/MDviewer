@@ -11,7 +11,8 @@ namespace MdViewer;
 /// GitHub Releases を使った自動更新。
 ///
 ///   Check()  : /releases/latest を取得し、現在より新しいバージョンがあれば UpdateInfo を返す
-///   Apply()  : 配布物をダウンロード → SHA256SUMS.txt で検証 → 適用
+///   Download() : 配布物をダウンロード → SHA256SUMS.txt で検証
+///   Apply()  : 適用
 ///              - インストーラ版 (Inno Setup の uninstall キーが exe の場所を指す) : Setup.exe をサイレント実行して再起動
 ///              - ポータブル版 : 実行中の exe を .old にリネームし、新 exe を置いて再起動
 ///
@@ -155,9 +156,9 @@ internal sealed class UpdateService
     // ------------------------------------------------------------------ apply
 
     /// <summary>
-    /// ダウンロード → 検証 → 適用。成功時はアプリを終了させる必要があるため true を返す (呼び出し側で Close)。
+    /// ダウンロード → 検証。検証済みファイルのパスを返す (適用は Apply)。
     /// </summary>
-    public static async Task<bool> DownloadAndApplyAsync(UpdateInfo info, string? reopenFile, IProgress<double> progress, CancellationToken ct)
+    public static async Task<string> DownloadAsync(UpdateInfo info, IProgress<double> progress, CancellationToken ct)
     {
         Directory.CreateDirectory(UpdateDir);
         var target = Path.Combine(UpdateDir, info.AssetName);
@@ -196,23 +197,26 @@ internal sealed class UpdateService
         }
         File.Move(tmp, target, overwrite: true);
         progress.Report(1.0);
-
-        // 4. 適用
-        return info.Kind == InstallKind.Portable
-            ? ApplyPortable(target, reopenFile)
-            : ApplyInstaller(target, info.Kind, reopenFile);
+        return target;
     }
 
-    private static bool ApplyInstaller(string setupExe, InstallKind kind, string? reopenFile)
+    /// <summary>検証済みの配布物を適用する。このあと呼び出し側でアプリを閉じる。</summary>
+    public static void Apply(UpdateInfo info, string file, string? reopenFile)
+    {
+        if (info.Kind == InstallKind.Portable) ApplyPortable(file, reopenFile);
+        else ApplyInstaller(file, info.Kind, reopenFile);
+    }
+
+    private static void ApplyInstaller(string setupExe, InstallKind kind, string? reopenFile)
     {
         var args = "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /RELAUNCH=1";
         args += kind == InstallKind.InstalledAllUsers ? " /ALLUSERS" : " /CURRENTUSER";
         if (!string.IsNullOrEmpty(reopenFile)) args += $" \"/RELAUNCHFILE={reopenFile}\"";
+        // 呼び出し側でアプリを閉じる → インストーラが上書き → [Run] で再起動
         Process.Start(new ProcessStartInfo(setupExe, args) { UseShellExecute = true });
-        return true; // 呼び出し側でアプリを閉じる → インストーラが上書き → [Run] で再起動
     }
 
-    private static bool ApplyPortable(string newExe, string? reopenFile)
+    private static void ApplyPortable(string newExe, string? reopenFile)
     {
         var exe = ExePath;
         var old = exe + ".old";
@@ -231,7 +235,6 @@ internal sealed class UpdateService
         var psi = new ProcessStartInfo(exe) { UseShellExecute = true };
         if (!string.IsNullOrEmpty(reopenFile)) psi.ArgumentList.Add(reopenFile);
         Process.Start(psi);
-        return true;
     }
 
     /// <summary>前回の自己更新で残った MdViewer.exe.old を消す (起動時に呼ぶ)。</summary>

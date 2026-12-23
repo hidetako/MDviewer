@@ -1,0 +1,178 @@
+// 本物の MdViewer.exe を Windows で起動し、ファイルの読み書きとダイアログまで通しで確かめる (CI 用)。
+//   準備: npm install --no-save playwright-core@1.56.1
+//   実行: node tests/windows-smoke.mjs <MdViewer.exe> <結果を置くフォルダ>
+import assert from "node:assert/strict";
+import { spawn, spawnSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { chromium } from "playwright-core";
+
+const exe = path.resolve(process.argv[2]);
+const out = path.resolve(process.argv[3] || "smoke-out");
+const here = path.dirname(fileURLToPath(import.meta.url));
+fs.mkdirSync(out, { recursive: true });
+
+const sjis = new TextDecoder("shift_jis", { fatal: true });
+const utf8 = new TextDecoder("utf-8", { fatal: true });
+const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64");
+// 「表題」「本文」 (Shift_JIS)
+const SJIS_DOC = Buffer.from([0x23, 0x20, 0x95, 0x5c, 0x91, 0xe8, 0x0d, 0x0a, 0x0d, 0x0a, 0x96, 0x7b, 0x95, 0xb6, 0x0d, 0x0a]);
+
+const root = fs.mkdtempSync(path.join(os.tmpdir(), "mdv-"));
+const work = path.join(root, "作業 フォルダ #1", "docs");
+fs.mkdirSync(path.join(work, "..", "img"), { recursive: true });
+fs.writeFileSync(path.join(work, "..", "img", "図 1.png"), PNG);
+const file = (name, data) => { const p = path.join(work, name); fs.writeFileSync(p, data); return p; };
+const settings = () => JSON.parse(fs.readFileSync(path.join(process.env.APPDATA, "MdViewer", "settings.json"), "utf8"));
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+async function until(fn, what, ms = 20000) {
+  const end = Date.now() + ms;
+  let last;
+  while (Date.now() < end) {
+    try { const v = await fn(); if (v) return v; } catch (e) { last = e; }
+    await sleep(150);
+  }
+  throw new Error(`時間切れ: ${what}${last ? " / " + last.message : ""}`);
+}
+
+const PORT = 9333;
+async function attach() {
+  const browser = await until(() => chromium.connectOverCDP(`http://127.0.0.1:${PORT}`), "WebView2 への接続", 60000);
+  const page = await until(() => browser.contexts()[0].pages().find((p) => p.url().includes("app.mdviewer")), "画面の読み込み");
+  await page.waitForFunction(() => document.querySelector("#btn-toc").classList.contains("active"));
+  return page;
+}
+async function launch(...args) {
+  const proc = spawn(exe, ["--no-update-check", ...args], {
+    env: { ...process.env, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${PORT}` },
+  });
+  proc.exited = new Promise((r) => proc.on("exit", r));
+  return { proc, page: await attach() };
+}
+function pressDialog(proc, button) {
+  const r = spawnSync("powershell", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", path.join(here, "windows-dialog.ps1"), "-ProcessId", proc.pid, "-Button", button], { encoding: "utf8" });
+  if (r.status !== 0) throw new Error("ダイアログ: " + r.stdout + r.stderr);
+  return r.stdout.trim();
+}
+const closeWindow = (proc) => spawnSync("powershell", ["-NoProfile", "-Command", `(Get-Process -Id ${proc.pid}).CloseMainWindow()`]);
+const windowTitle = (proc) => spawnSync("powershell", ["-NoProfile", "-Command", `[Console]::OutputEncoding=[Text.Encoding]::UTF8; (Get-Process -Id ${proc.pid}).MainWindowTitle`], { encoding: "utf8" }).stdout.trim();
+async function typeAtEnd(page, text) {
+  await page.focus("#editor-text");
+  await page.keyboard.press("Control+End");
+  await page.keyboard.insertText(text);
+}
+const saved = (page) => page.waitForFunction(() => !document.querySelector("#file-label").classList.contains("dirty"));
+
+let step = "";
+const ok = (s) => { console.log("ok  " + s); };
+let current;
+try {
+  const doc = file("記録.md", SJIS_DOC);
+  current = await launch(doc);
+  let { proc, page } = current;
+
+  step = "Shift_JIS の文書を開く";
+  await page.waitForFunction(() => document.querySelector("#doc h1")?.textContent === "表題");
+  assert.equal(windowTitle(proc), "記録.md — MD Viewer");
+  ok(step);
+
+  step = "編集して保存しても、文字コードと改行を保つ";
+  await page.keyboard.press("Control+e");
+  await typeAtEnd(page, "追記\n");
+  await page.keyboard.press("Control+s");
+  await saved(page);
+  assert.equal(sjis.decode(fs.readFileSync(doc)), "# 表題\r\n\r\n本文\r\n追記\r\n");
+  assert.deepEqual(fs.readdirSync(work).filter((n) => n.includes("tmp")), []);
+  ok(step);
+
+  step = "自分の保存では再読み込みしない";
+  await sleep(1500);
+  assert.doesNotMatch(await page.textContent("#toast"), /再読み込み/);
+  ok(step);
+
+  step = "Shift_JIS に無い文字は、確認のうえ UTF-8 で保存する";
+  await typeAtEnd(page, "𠮷野家😀\n");
+  await page.keyboard.press("Control+s");
+  assert.match(pressDialog(proc, 1), /UTF-8/);
+  await saved(page);
+  assert.equal(utf8.decode(fs.readFileSync(doc)), "# 表題\r\n\r\n本文\r\n追記\r\n𠮷野家😀\r\n");
+  ok(step);
+
+  step = "他のアプリの変更を自動で読み直す";
+  fs.writeFileSync(doc, "# 外部で変更\n\n![図](../img/図%201.png)\n\n<img src=\"../img/図 1.png\">\n");
+  await page.waitForFunction(() => document.querySelector("#doc h1")?.textContent === "外部で変更");
+  ok(step);
+
+  step = "上の階層の画像が出る (日本語・空白・# を含むパス)";
+  await page.waitForFunction(() => { const i = [...document.querySelectorAll("#doc img")]; return i.length === 2 && i.every((x) => x.complete && x.naturalWidth === 1); });
+  ok(step);
+
+  step = "編集中に外部で変更されたら、上書き前に確かめる";
+  await typeAtEnd(page, "手元の変更\n");
+  fs.writeFileSync(doc, "# 別の人の変更\n");
+  await sleep(800);
+  await page.keyboard.press("Control+s");
+  assert.match(pressDialog(proc, 2), /変更されています/);
+  assert.equal(fs.readFileSync(doc, "utf8"), "# 別の人の変更\n");
+  assert.match(await page.$eval("#editor-text", (t) => t.value), /手元の変更/);
+  ok(step);
+
+  step = "未保存のままドロップすると確認し、「いいえ」で開く";
+  const other = file("二つ目.md", "# 二つ目\n");
+  const cdp = await page.context().newCDPSession(page);
+  const data = { items: [], files: [other], dragOperationsMask: 1 };
+  for (const type of ["dragEnter", "dragOver", "drop"]) await cdp.send("Input.dispatchDragEvent", { type, x: 500, y: 300, data });
+  assert.match(pressDialog(proc, 7), /保存しますか/);
+  await page.waitForFunction(() => document.querySelector("#doc h1")?.textContent === "二つ目");
+  ok(step);
+
+  step = "PDF に書き出す (画面はダークのまま、紙は白地)";
+  fs.copyFileSync(path.join(here, "..", "samples", "sample.md"), other);
+  await page.waitForFunction(() => document.querySelectorAll("#doc pre.mermaid svg").length === 2);
+  await page.click("#btn-theme");
+  await page.click("#btn-pdf");
+  pressDialog(proc, 1);
+  const pdf = path.join(work, "二つ目.pdf");
+  await until(() => fs.existsSync(pdf) && fs.statSync(pdf).size > 5000, "PDF の作成");
+  await page.waitForFunction(() => document.body.getAttribute("data-theme") === "dark");
+  fs.copyFileSync(pdf, path.join(out, "export.pdf"));
+  await page.screenshot({ path: path.join(out, "dark-edit.png") });
+  await page.click("#btn-theme");
+  await page.keyboard.press("Control+e");
+  await page.screenshot({ path: path.join(out, "light-view.png") });
+  ok(step);
+
+  step = "設定と履歴は、別のウィンドウの分を消さない";
+  const third = file("三つ目.md", "# 三つ目\n");
+  const second = spawn(exe, ["--no-update-check", third], { env: { ...process.env, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${PORT}` } });
+  await until(() => settings().recent[0] === third, "2 つ目のウィンドウの履歴");
+  await page.click("#btn-zoom-in");
+  await until(() => settings().zoom === 1.1, "文字サイズの保存");
+  assert.deepEqual(settings().recent.slice(0, 3), [third, other, doc]);
+  second.kill();
+  ok(step);
+
+  step = "未保存で閉じると確認し、「はい」で保存して終わる";
+  await page.keyboard.press("Control+e");
+  await typeAtEnd(page, "\n最後の一行");
+  closeWindow(proc);
+  assert.match(pressDialog(proc, 6), /保存しますか/);
+  await Promise.race([proc.exited, sleep(15000).then(() => { throw new Error("終了しません"); })]);
+  assert.match(fs.readFileSync(other, "utf8"), /最後の一行$/);
+  assert.equal(settings().recent[0], third);
+  ok(step);
+
+  step = "テキストでないファイルは開かずに知らせる";
+  current = await launch(file("画像.md", Buffer.concat([PNG, Buffer.alloc(8)])));
+  await current.page.waitForFunction(() => /テキストファイルではない/.test(document.querySelector("#doc").textContent));
+  ok(step);
+  current.proc.kill();
+} catch (e) {
+  console.error(`NG  ${step}\n`, e);
+  try { await current?.page.screenshot({ path: path.join(out, "failure.png") }); } catch { /* 画面が無い */ }
+  spawnSync("taskkill", ["/F", "/T", "/IM", path.basename(exe)]);
+  process.exit(1);
+}
+process.exit(0);

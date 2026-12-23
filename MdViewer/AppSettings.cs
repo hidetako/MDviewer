@@ -41,7 +41,9 @@ public sealed class AppSettings
 
     public static string FilePath => Path.Combine(Directory, "settings.json");
 
-    public static AppSettings Load()
+    public static AppSettings Load() => TryLoad() ?? new AppSettings();
+
+    private static AppSettings? TryLoad()
     {
         try
         {
@@ -61,20 +63,40 @@ public sealed class AppSettings
         {
             // 壊れた設定ファイルは無視して既定値で起動
         }
-        return new AppSettings();
+        return null;
     }
 
-    public void Save()
+    /// <summary>
+    /// 最新の設定を読み直してから変更だけを加えて保存する。
+    /// ウィンドウはファイルごとに別プロセスなので、丸ごと書き戻すと他のウィンドウの履歴や設定を消してしまう。
+    /// </summary>
+    public void Update(Action<AppSettings> change)
     {
+        Reload();
+        change(this);
         try
         {
             System.IO.Directory.CreateDirectory(Directory);
-            File.WriteAllText(FilePath, JsonSerializer.Serialize(this, JsonOptions));
+            var tmp = FilePath + "." + Environment.ProcessId + ".tmp";
+            File.WriteAllText(tmp, JsonSerializer.Serialize(this, JsonOptions));
+            File.Move(tmp, FilePath, overwrite: true);
         }
         catch
         {
             // 設定保存失敗は致命的ではない
         }
+    }
+
+    public void Reload()
+    {
+        if (TryLoad() is not { } latest) return;
+        Theme = latest.Theme;
+        Zoom = latest.Zoom;
+        TocVisible = latest.TocVisible;
+        UpdateCheck = latest.UpdateCheck;
+        SkippedVersion = latest.SkippedVersion;
+        Recent = latest.Recent;
+        Window = latest.Window;
     }
 
     public void TouchRecent(string path)
