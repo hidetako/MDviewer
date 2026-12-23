@@ -33,6 +33,8 @@ jobs:
   test-renderer:
     name: Renderer unit tests (Node)
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -40,6 +42,12 @@ jobs:
           node-version: '22'
       - name: Run render.js tests
         run: node --test tests/render.test.mjs
+      - name: Run UI tests (Chrome)
+        env:
+          UI_BROWSER_CHANNEL: chrome
+        run: |
+          npm install --no-save --no-package-lock --ignore-scripts playwright-core@1.56.1
+          node --test tests/ui.test.mjs
 
   build-windows:
     name: Publish MdViewer.exe (win-x64)
@@ -211,3 +219,63 @@ jobs:
             MdViewer-win-x64.zip
             publish/MdViewer.exe
             SHA256SUMS.txt
+
+  # 組み上がった exe とインストーラを、Windows で実際に動かして確かめる。
+  # 外部の部品 (playwright-core) を使うので、署名や公開の権限を持つ job とは分ける
+  smoke-windows:
+    name: Run the app on Windows
+    runs-on: windows-latest
+    needs: build-windows
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/download-artifact@v4
+        with:
+          name: MdViewer-win-x64
+          path: app
+      - uses: actions/download-artifact@v4
+        with:
+          name: MdViewer-Setup
+          path: setup
+      - name: Open, edit, save, drop, export
+        shell: pwsh
+        run: |
+          # テストから画面を操作するための入口を開ける。CI は管理者権限で動くため、環境変数ではなくこのキーで渡す
+          $key = 'HKLM:\SOFTWARE\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments'
+          New-Item $key -Force | Out-Null
+          Set-ItemProperty $key 'MdViewer.exe' '--remote-debugging-port=9333'
+          npm install --no-save --no-package-lock --ignore-scripts playwright-core@1.56.1
+          node tests/windows-smoke.mjs app/MdViewer.exe smoke-out
+      - name: Update an installed copy (silent install, reopen the document, uninstall)
+        if: success() || failure()
+        shell: pwsh
+        run: |
+          $doc = Join-Path $env:TEMP '更新 確認.md'
+          Set-Content $doc '# 更新確認' -Encoding utf8
+          $setup = (Get-ChildItem setup/MdViewer-Setup-*.exe).FullName
+          Get-Process MdViewer -ErrorAction SilentlyContinue | Stop-Process -Force
+          # (-Wait は起動し直したアプリの終了まで待ってしまうので、インストーラ自身だけを待つ)
+          $i = Start-Process $setup -PassThru -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/CURRENTUSER','/RELAUNCH=1',"`"/RELAUNCHFILE=$doc`""
+          if (-not $i.WaitForExit(120000)) { throw 'インストーラが終わりません' }
+          "installer exit code: $($i.ExitCode)"
+          $dir = Join-Path $env:LOCALAPPDATA 'Programs/MD Viewer'
+          $limit = (Get-Date).AddSeconds(40)
+          do { Start-Sleep 1; $p = Get-Process MdViewer -ErrorAction SilentlyContinue } until (($p.MainWindowTitle -like '更新 確認.md*') -or (Get-Date) -gt $limit)
+          "window: $($p.MainWindowTitle) / $($p.Path)"
+          if ($p.MainWindowTitle -notlike '更新 確認.md*') { throw 'アプリが文書を開き直しませんでした' }
+          $p | Stop-Process -Force
+          Start-Process "$dir/unins000.exe" -Wait -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES'
+          Start-Sleep 3
+          if (Test-Path "$dir/MdViewer.exe") { throw 'アンインストール後も exe が残っています' }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: smoke-out
+          path: smoke-out
+          if-no-files-found: ignore
+          retention-days: 7

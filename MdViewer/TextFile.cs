@@ -11,35 +11,75 @@ internal static class TextFile
 {
     private static readonly UTF8Encoding StrictUtf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
 
-    public static (string Text, string EncodingName) Read(string path)
+    /// <param name="Lossy">文字コードを確定できず、書き戻すと元のデータを壊すおそれがある</param>
+    /// <param name="Stamp">読み込んだ時点の更新日時 (UTC)。外部での変更の検知に使う</param>
+    public sealed record Loaded(string Text, string EncodingName, bool Lossy, DateTime Stamp);
+
+    public static Loaded Read(string path)
     {
+        var stamp = File.GetLastWriteTimeUtc(path);
         byte[] bytes;
         using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+        using (var ms = new MemoryStream())
         {
-            bytes = new byte[fs.Length];
-            var read = 0;
-            while (read < bytes.Length)
-            {
-                var n = fs.Read(bytes, read, bytes.Length - read);
-                if (n <= 0) break;
-                read += n;
-            }
-            if (read < bytes.Length) Array.Resize(ref bytes, read);
+            fs.CopyTo(ms);
+            bytes = ms.ToArray();
         }
-        return Decode(bytes);
+        if (LooksBinary(bytes)) throw new InvalidDataException("テキストファイルではないようです。");
+        var (text, name) = Decode(bytes);
+        var lossy = name == "Shift_JIS" && !Encoding.GetEncoding(932).GetBytes(text).AsSpan().SequenceEqual(bytes);
+        return new Loaded(text, name, lossy, stamp);
+    }
+
+    /// <summary>画像や Office 文書など。テキストに NUL は現れない (UTF-16 は BOM で見分ける)。</summary>
+    private static bool LooksBinary(byte[] b)
+    {
+        var utf16 = b.Length >= 2 && ((b[0] == 0xFF && b[1] == 0xFE) || (b[0] == 0xFE && b[1] == 0xFF));
+        return !utf16 && b.AsSpan(0, Math.Min(b.Length, 8000)).Contains((byte)0);
+    }
+
+    /// <summary>
+    /// text をその文字コードで表せるか。表せない場合は最初の文字を返す
+    /// (Shift_JIS の文書に絵文字などを書き足すと、そのまま保存すれば "?" に化けるため)。
+    /// </summary>
+    public static string? FirstUnencodable(string text, string encodingName)
+    {
+        if (encodingName != "Shift_JIS") return null;
+        var strict = Encoding.GetEncoding(932, EncoderFallback.ExceptionFallback, DecoderFallback.ExceptionFallback);
+        try
+        {
+            strict.GetByteCount(text);
+            return null;
+        }
+        catch (EncoderFallbackException ex)
+        {
+            return ex.CharUnknownHigh != '\0' ? new string(new[] { ex.CharUnknownHigh, ex.CharUnknownLow }) : ex.CharUnknown.ToString();
+        }
     }
 
     /// <summary>
     /// 読み込み時に判定した文字コード名で書き戻す (新規は UTF-8 / BOM 無し)。
     /// 同じフォルダに一時ファイルを書いてから置き換える (書き込み途中の破損を避ける)。
+    /// File.Replace なので、元ファイルのアクセス権や属性は引き継がれる。
     /// </summary>
     public static void Write(string path, string text, string encodingName)
     {
         var enc = EncodingFromName(encodingName);
+        var bytes = enc.GetPreamble().Concat(enc.GetBytes(text)).ToArray();
         var dir = Path.GetDirectoryName(path) ?? ".";
         var tmp = Path.Combine(dir, "." + Path.GetFileName(path) + ".mdviewer-tmp");
-        File.WriteAllText(tmp, text, enc); // Encoding の preamble (BOM) もここで書かれる
-        File.Move(tmp, path, overwrite: true);
+        try
+        {
+            File.WriteAllBytes(tmp, bytes);
+            if (File.Exists(path)) File.Replace(tmp, path, null, ignoreMetadataErrors: true);
+            else File.Move(tmp, path);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or PlatformNotSupportedException)
+        {
+            // 一時ファイルを作れない共有フォルダなどでは直接書き込む
+            try { File.Delete(tmp); } catch { /* ignore */ }
+            File.WriteAllBytes(path, bytes);
+        }
     }
 
     public static Encoding EncodingFromName(string name) => name switch

@@ -109,3 +109,27 @@ test("slugify / resolveDocUrl ユーティリティ", () => {
   assert.equal(MdRender.resolveDocUrl("/abs/p.png"), "https://doc.mdviewer/abs/p.png");
   assert.equal(MdRender.resolveDocUrl("mailto:a@b"), "mailto:a@b");
 });
+
+test("日本語どうしの改行には空白を入れない", () => {
+  const html = (s) => renderer.render(s).html;
+  assert.equal(html("左の\n目次で"), "<p>左の目次で</p>\n");
+  assert.equal(html("できます。\n**太字**の"), "<p>できます。<strong>太字</strong>の</p>\n");
+  assert.equal(html("追記\n𠮷野家"), "<p>追記𠮷野家</p>\n");
+  assert.equal(html("hello\nworld"), "<p>hello\nworld</p>\n");
+  assert.equal(html("日本語\nword"), "<p>日本語\nword</p>\n");
+});
+
+test("上の階層の画像は文書の位置から解決する", () => {
+  const r = renderer.render("![a](../img/a.png) ![b](b.png)", { base: "work/docs/" });
+  assert.match(r.html, /src="https:\/\/doc\.mdviewer\/work\/img\/a\.png"/);
+  assert.match(r.html, /src="https:\/\/doc\.mdviewer\/work\/docs\/b\.png"/);
+});
+
+test("行番号は front matter の分も数える", () => {
+  const r = renderer.render("---\na: 1\n---\n# 見出し\n\n```js\n1\n```\n\n```mermaid\nx\n```\n", { lines: true });
+  assert.equal(r.toc[0].line, 3);
+  assert.match(r.html, /<h1 id="見出し" data-line="3">/);
+  assert.match(r.html, /<pre data-line="5" class="hljs">/);
+  assert.match(r.html, /<pre data-line="9" class="mermaid">/);
+  assert.equal(r.hasMermaid, true);
+});

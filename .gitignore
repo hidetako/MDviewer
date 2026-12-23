@@ -3,3 +3,5 @@ MdViewer/bin/
 MdViewer/obj/
 publish/
 *.user
+node_modules/
+smoke-out/

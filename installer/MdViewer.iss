@@ -105,7 +105,7 @@ Filename: "{tmp}\MicrosoftEdgeWebView2Setup.exe"; Parameters: "/silent /install"
 #endif
 Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent
 ; アプリ内の自動更新 (/VERYSILENT /RELAUNCH=1 [/RELAUNCHFILE=<path>]) から呼ばれた場合は、更新後にアプリを再起動する
-Filename: "{app}\{#MyAppExeName}"; Parameters: "{code:RelaunchParams}"; Flags: nowait skipifdoesntexist; Check: ShouldRelaunch
+Filename: "{app}\{#MyAppExeName}"; Parameters: "{code:RelaunchParams}"; Flags: nowait skipifdoesntexist runasoriginaluser; Check: ShouldRelaunch
 
 [UninstallDelete]
 ; 展開済み Assets / WebView2 キャッシュ (設定 %APPDATA%\MdViewer\settings.json は残す)
