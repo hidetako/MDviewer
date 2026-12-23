@@ -1,6 +1,7 @@
 // 本物の MdViewer.exe を Windows で起動し、ファイルの読み書きとダイアログまで通しで確かめる (CI 用)。
 //   準備: npm install --no-save playwright-core@1.56.1
 //   実行: node tests/windows-smoke.mjs <MdViewer.exe> <結果を置くフォルダ>
+//   WebView2 に --remote-debugging-port=9333 を渡しておくこと (build.yml の smoke-windows を参照)
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
@@ -46,9 +47,7 @@ async function attach() {
   return page;
 }
 async function launch(...args) {
-  const proc = spawn(exe, ["--no-update-check", ...args], {
-    env: { ...process.env, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${PORT}` },
-  });
+  const proc = spawn(exe, ["--no-update-check", ...args]);
   proc.exited = new Promise((r) => proc.on("exit", (code) => { console.log(`(終了 code=${code})`); r(); }));
   return { proc, page: await attach() };
 }
@@ -147,7 +146,7 @@ try {
 
   step = "設定と履歴は、別のウィンドウの分を消さない";
   const third = file("三つ目.md", "# 三つ目\n");
-  const second = spawn(exe, ["--no-update-check", third], { env: { ...process.env, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${PORT}` } });
+  const second = spawn(exe, ["--no-update-check", third]);
   await until(() => settings().recent[0] === third, "2 つ目のウィンドウの履歴");
   await page.click("#btn-zoom-in");
   await until(() => settings().zoom === 1.1, "文字サイズの保存");

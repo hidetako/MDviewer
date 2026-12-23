@@ -174,7 +174,8 @@ public sealed class MainForm : Form
         catch { return; }
         if (string.IsNullOrEmpty(json)) return;
 
-        var files = e.AdditionalObjects.OfType<CoreWebView2File>().Select(f => f.Path).ToArray();
+        // 追加データはドロップのときだけ付く (無いメッセージでは null)
+        var files = e.AdditionalObjects?.OfType<CoreWebView2File>().Select(f => f.Path).ToArray() ?? Array.Empty<string>();
         // ダイアログを出す処理があるので、WebView2 のイベントから抜けてから実行する (イベント中の入れ子は非対応)
         BeginInvoke(() =>
         {

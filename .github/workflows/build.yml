@@ -243,7 +243,12 @@ jobs:
           name: MdViewer-Setup
           path: setup
       - name: Open, edit, save, drop, export
+        shell: pwsh
         run: |
+          # テストから画面を操作するための入口を開ける。CI は管理者権限で動くため、環境変数ではなくこのキーで渡す
+          $key = 'HKLM:\SOFTWARE\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments'
+          New-Item $key -Force | Out-Null
+          Set-ItemProperty $key 'MdViewer.exe' '--remote-debugging-port=9333'
           npm install --no-save --no-package-lock --ignore-scripts playwright-core@1.56.1
           node tests/windows-smoke.mjs app/MdViewer.exe smoke-out
       - name: Update an installed copy (silent install, reopen the document, uninstall)
@@ -253,7 +258,11 @@ jobs:
           $doc = Join-Path $env:TEMP '更新 確認.md'
           Set-Content $doc '# 更新確認' -Encoding utf8
           $setup = (Get-ChildItem setup/MdViewer-Setup-*.exe).FullName
-          Start-Process $setup -Wait -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/CURRENTUSER','/RELAUNCH=1',"`"/RELAUNCHFILE=$doc`""
+          Get-Process MdViewer -ErrorAction SilentlyContinue | Stop-Process -Force
+          # (-Wait は起動し直したアプリの終了まで待ってしまうので、インストーラ自身だけを待つ)
+          $i = Start-Process $setup -PassThru -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/CURRENTUSER','/RELAUNCH=1',"`"/RELAUNCHFILE=$doc`""
+          if (-not $i.WaitForExit(120000)) { throw 'インストーラが終わりません' }
+          "installer exit code: $($i.ExitCode)"
           $dir = Join-Path $env:LOCALAPPDATA 'Programs/MD Viewer'
           $limit = (Get-Date).AddSeconds(40)
           do { Start-Sleep 1; $p = Get-Process MdViewer -ErrorAction SilentlyContinue } until (($p.MainWindowTitle -like '更新 確認.md*') -or (Get-Date) -gt $limit)
