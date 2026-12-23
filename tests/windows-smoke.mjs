@@ -20,9 +20,10 @@ const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR
 // 「表題」「本文」 (Shift_JIS)
 const SJIS_DOC = Buffer.from([0x23, 0x20, 0x95, 0x5c, 0x91, 0xe8, 0x0d, 0x0a, 0x0d, 0x0a, 0x96, 0x7b, 0x95, 0xb6, 0x0d, 0x0a]);
 
-const root = fs.mkdtempSync(path.join(os.tmpdir(), "mdv-"));
+const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "mdv-")));
 const work = path.join(root, "作業 フォルダ #1", "docs");
-fs.mkdirSync(path.join(work, "..", "img"), { recursive: true });
+fs.mkdirSync(work, { recursive: true });
+fs.mkdirSync(path.join(work, "..", "img"));
 fs.writeFileSync(path.join(work, "..", "img", "図 1.png"), PNG);
 const file = (name, data) => { const p = path.join(work, name); fs.writeFileSync(p, data); return p; };
 const settings = () => JSON.parse(fs.readFileSync(path.join(process.env.APPDATA, "MdViewer", "settings.json"), "utf8"));
