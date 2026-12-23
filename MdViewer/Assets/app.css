@@ -11,7 +11,9 @@
   --font-doc: -apple-system, "Segoe UI", "Yu Gothic UI", "Meiryo", "Hiragino Sans", "Noto Sans JP", sans-serif;
   --doc-scale: 1;
 }
+body { color-scheme: light; }
 body[data-theme="dark"] {
+  color-scheme: dark;       /* スクロールバーやチェックボックスも暗くする */
   --bg: #0d1117;
   --fg: #e6edf3;
   --muted: #8d96a0;
@@ -182,7 +184,7 @@ body.toc-hidden #toc, #toc:empty { display: none; }
 #editor {
   position: relative;
   overflow: hidden;
-  flex: 0 0 46%;
+  flex: 1 1 0;              /* 目次を除いた幅をプレビューと半分ずつ */
   min-width: 220px;
   display: flex;
   border-right: 1px solid var(--border);
@@ -212,6 +214,7 @@ body.toc-hidden #toc, #toc:empty { display: none; }
 }
 #editor-mirror { position: absolute; top: 0; left: 0; padding: 16px 18px; visibility: hidden; pointer-events: none; }
 #editor-text::placeholder { color: var(--muted); }
+body.editing #content { flex: 1 1 0; }
 body.editing #doc { max-width: none; padding: 24px 32px 80px; }
 @media (max-width: 960px) { body.editing #toc { display: none; } }
 #doc {
