@@ -18,6 +18,7 @@ fs.mkdirSync(out, { recursive: true });
 const sjis = new TextDecoder("shift_jis", { fatal: true });
 const utf8 = new TextDecoder("utf-8", { fatal: true });
 const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64");
+const PNG2 = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAIAAAB7QOjdAAAADUlEQVR4nGPgzLwFRAAHeQKZUUilqwAAAABJRU5ErkJggg==", "base64"); // 幅 2
 // 「表題」「本文」 (Shift_JIS)
 const SJIS_DOC = Buffer.from([0x23, 0x20, 0x95, 0x5c, 0x91, 0xe8, 0x0d, 0x0a, 0x0d, 0x0a, 0x96, 0x7b, 0x95, 0xb6, 0x0d, 0x0a]);
 
@@ -107,6 +108,14 @@ try {
 
   step = "上の階層の画像が出る (日本語・空白・# を含むパス)";
   await page.waitForFunction(() => { const i = [...document.querySelectorAll("#doc img")]; return i.length === 2 && i.every((x) => x.complete && x.naturalWidth === 1); });
+  ok(step);
+
+  step = "画像を差し替えて読み直すと、新しい画像が出る。画像以外は渡さない";
+  fs.writeFileSync(path.join(work, "..", "img", "図 1.png"), PNG2);
+  await page.keyboard.press("F5");
+  await page.waitForFunction(() => document.querySelector("#doc img")?.naturalWidth === 2);
+  const probe = await page.evaluate(() => new Promise((r) => { const i = new Image(); i.onload = () => r("load"); i.onerror = () => r("error"); i.src = document.querySelector("#doc img").src.replace(/img\/.*/, "docs/%E8%A8%98%E9%8C%B2.md"); }));
+  assert.equal(probe, "error");
   ok(step);
 
   step = "編集中に外部で変更されたら、上書き前に確かめる";

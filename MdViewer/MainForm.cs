@@ -33,7 +33,8 @@ public sealed class MainForm : Form
     private string _currentNewline = "\r\n";
     private DateTime _currentStamp;    // 読み込み・保存した時点の更新日時。これと違えば外部で変更されている
     private bool _currentLossy;        // 文字コードを確定できていない (上書きすると壊すおそれ)
-    private string _docBase = "";      // 仮想ホスト上での文書フォルダの位置
+    private string? _docRoot;          // 文書のあるドライブ (または共有フォルダ) の直下
+    private string _docBase = "";      // _docRoot から見た文書フォルダの位置 (URL エンコード済み)
     private int _reloadRetry;
     private bool _hasDocument;
     private bool _dirty;
@@ -142,6 +143,8 @@ public sealed class MainForm : Form
 #endif
 
         core.SetVirtualHostNameToFolderMapping(AppHost, assetsDir, CoreWebView2HostResourceAccessKind.DenyCors);
+        core.AddWebResourceRequestedFilter($"https://{DocHost}/*", CoreWebView2WebResourceContext.All);
+        core.WebResourceRequested += OnDocumentResourceRequested;
         core.WebMessageReceived += OnWebMessage;
         core.NavigationStarting += OnNavigationStarting;
         core.NewWindowRequested += (_, e) =>
@@ -486,7 +489,7 @@ public sealed class MainForm : Form
         }
 
         var dir = Path.GetDirectoryName(full) ?? full;
-        MapDocumentFolder(dir);
+        SetDocumentFolder(dir);
 
         _currentPath = full;
         _currentEncoding = file.EncodingName;
@@ -519,23 +522,51 @@ public sealed class MainForm : Form
     }
 
     /// <summary>
-    /// 文書のフォルダを仮想ホストに割り当てる。「../images/a.png」のような上の階層の画像も出せるように
-    /// 最大 3 階層上を起点にする (ドライブ直下までは広げない)。
+    /// 文書内の相対パスの画像は https://doc.mdviewer/&lt;ドライブ直下からの位置&gt; として要求される。その起点を決める。
     /// </summary>
-    private void MapDocumentFolder(string dir)
+    private void SetDocumentFolder(string? dir)
     {
-        var root = new DirectoryInfo(dir);
-        var below = new List<string>();
-        while (below.Count < 3 && root.Parent?.Parent != null)
-        {
-            below.Insert(0, Uri.EscapeDataString(root.Name));
-            root = root.Parent;
-        }
-        _docBase = string.Concat(below.Select(n => n + "/"));
+        _docRoot = dir != null ? Path.GetPathRoot(dir) : null;
+        _docBase = _docRoot == null
+            ? ""
+            : string.Concat(dir![_docRoot.Length..]
+                .Split(new[] { '\\', '/' }, StringSplitOptions.RemoveEmptyEntries)
+                .Select(n => Uri.EscapeDataString(n) + "/"));
+    }
 
-        var core = _web.CoreWebView2;
-        try { core.ClearVirtualHostNameToFolderMapping(DocHost); } catch { }
-        core.SetVirtualHostNameToFolderMapping(DocHost, root.FullName, CoreWebView2HostResourceAccessKind.DenyCors);
+    private static readonly Dictionary<string, string> ImageTypes = new(StringComparer.OrdinalIgnoreCase)
+    {
+        [".png"] = "image/png", [".jpg"] = "image/jpeg", [".jpeg"] = "image/jpeg", [".jfif"] = "image/jpeg",
+        [".gif"] = "image/gif", [".webp"] = "image/webp", [".svg"] = "image/svg+xml", [".bmp"] = "image/bmp",
+        [".ico"] = "image/x-icon", [".avif"] = "image/avif",
+    };
+
+    /// <summary>
+    /// 画像の要求に、ディスクのファイルを読んで答える (画像だけ)。
+    /// SetVirtualHostNameToFolderMapping は、ページを読み込んだ後の変更が反映されないので使えない。
+    /// </summary>
+    private void OnDocumentResourceRequested(object? sender, CoreWebView2WebResourceRequestedEventArgs e)
+    {
+        var env = _web.CoreWebView2.Environment;
+        try
+        {
+            if (_docRoot is { } root && Uri.TryCreate(e.Request.Uri, UriKind.Absolute, out var uri))
+            {
+                var path = Path.GetFullPath(Path.Combine(root, Uri.UnescapeDataString(uri.AbsolutePath).TrimStart('/')));
+                if (path.StartsWith(root, StringComparison.OrdinalIgnoreCase) &&
+                    ImageTypes.TryGetValue(Path.GetExtension(path), out var type) && File.Exists(path))
+                {
+                    var body = new MemoryStream();
+                    using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete)) fs.CopyTo(body);
+                    body.Position = 0;
+                    e.Response = env.CreateWebResourceResponse(body, 200, "OK",
+                        $"Content-Type: {type}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff");
+                    return;
+                }
+            }
+        }
+        catch { /* 読めない画像は「無い」として扱う */ }
+        e.Response = env.CreateWebResourceResponse(null, 404, "Not Found", "");
     }
 
     private void OpenRelative(string href)
@@ -595,8 +626,7 @@ public sealed class MainForm : Form
         _currentEncoding = "UTF-8";
         _currentNewline = "\r\n";
         _currentLossy = false;
-        _docBase = "";
-        try { _web.CoreWebView2.ClearVirtualHostNameToFolderMapping(DocHost); } catch { }
+        SetDocumentFolder(null);
         _hasDocument = true;
         _dirty = false;
         _externalChangeNotified = false;
@@ -693,7 +723,7 @@ public sealed class MainForm : Form
         UpdateTitle();
         if (pathChanged)
         {
-            MapDocumentFolder(Path.GetDirectoryName(target) ?? target);
+            SetDocumentFolder(Path.GetDirectoryName(target));
             WatchFile(target);
         }
         _settings.Update(s => s.TouchRecent(target));
