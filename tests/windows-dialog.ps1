@@ -1,4 +1,4 @@
-# MD Viewer が出したダイアログのボタンを押す (windows-smoke.mjs から呼ぶ)
+﻿# MD Viewer が出したダイアログのボタンを押す (windows-smoke.mjs から呼ぶ)
 #   -Button : 1=OK/保存  2=キャンセル  6=はい  7=いいえ
 param([int]$ProcessId, [int]$Button, [int]$TimeoutSec = 20)
 $ErrorActionPreference = 'Stop'
