@@ -170,7 +170,7 @@ try {
   assert.match(pressDialog(proc, 6), /保存しますか/);
   await Promise.race([proc.exited, sleep(15000).then(() => { throw new Error("終了しません"); })]);
   assert.match(fs.readFileSync(other, "utf8"), /最後の一行$/);
-  assert.equal(settings().recent[0], third);
+  assert.deepEqual(settings().recent.slice(0, 3), [other, third, doc]); // 保存した文書が先頭。別の窓の分も残る
   ok(step);
 
   step = "テキストでないファイルは開かずに知らせる";
