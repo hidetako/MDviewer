@@ -18,6 +18,7 @@
     path: null,
     dir: null,
     base: "",      // 仮想ホスト上での文書フォルダの位置 (ホストが渡す)
+    loads: 0,      // 読み込んだ回数。画像の URL に付けて、差し替えた画像が読み直しで反映されるようにする
     text: "",      // 改行は常に \n
     open: false,   // 文書を開いている (新規を含む)
     theme: "light",
@@ -62,6 +63,11 @@
     return $("#doc").querySelector('[id="' + window.CSS.escape(ID_PREFIX + id) + '"]');
   }
 
+  function imageUrl(src) {
+    var url = window.MdRender.resolveDocUrl(src, state.base);
+    return url.indexOf(window.MdRender.DOC_HOST) === 0 ? url.replace(/[?#].*$/, "") + "?v=" + state.loads : url;
+  }
+
   // Markdown に直接書かれた HTML (<img src="…"> など) も、Markdown 記法と同じ扱いに揃える
   window.DOMPurify.addHook("afterSanitizeAttributes", function (node) {
     if (node.namespaceURI !== "http://www.w3.org/1999/xhtml") return;
@@ -75,10 +81,10 @@
         node.setAttribute(attr, attr === "srcset"
           ? v.split(/\s*,\s+/).map(function (part) {
               var bits = part.trim().split(/\s+/);
-              bits[0] = window.MdRender.resolveDocUrl(bits[0], state.base);
+              bits[0] = imageUrl(bits[0]);
               return bits.join(" ");
             }).join(", ")
-          : window.MdRender.resolveDocUrl(v, state.base));
+          : imageUrl(v));
       });
     }
     var href = tag === "A" && node.getAttribute("href");
@@ -204,6 +210,7 @@
   function loadDocument(msg) {
     clearTimeout(editTimer);
     state.open = true;
+    state.loads++;
     state.path = msg.path || null;
     state.dir = msg.dir || null;
     state.base = msg.base || "";
@@ -783,7 +790,13 @@
       ["data-line", "data-anchor", "data-external", "data-relative"].forEach(function (a) { el.removeAttribute(a); });
       if (el.id.indexOf(ID_PREFIX) === 0) el.id = el.id.slice(ID_PREFIX.length);
     });
-    return copy.innerHTML.split(window.MdRender.DOC_HOST + state.base).join("");
+    copy.querySelectorAll("[src]").forEach(function (el) {
+      var src = el.getAttribute("src");
+      if (src.indexOf(window.MdRender.DOC_HOST) === 0) {
+        el.setAttribute("src", src.replace(window.MdRender.DOC_HOST + state.base, "").replace(/\?v=\d+$/, ""));
+      }
+    });
+    return copy.innerHTML;
   }
 
   function copyText(text, okMsg) {

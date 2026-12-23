@@ -160,7 +160,7 @@ test("アプリの部品と同じ名前の見出しがあっても混ざらな�
 
 test("HTML で書かれた画像とリンクも、Markdown 記法と同じに扱う", async () => {
   const page = await open('<p><img src="img/a.png"> <a href="b.md">b</a> <a href="https://example.com/">外</a></p>\n\n![c](../img/c.png)');
-  assert.deepEqual(await page.$$eval("#doc img", (i) => i.map((x) => x.src)), ["https://doc.mdviewer/docs/img/a.png", "https://doc.mdviewer/img/c.png"]);
+  assert.deepEqual(await page.$$eval("#doc img", (i) => i.map((x) => x.src)), ["https://doc.mdviewer/docs/img/a.png?v=1", "https://doc.mdviewer/img/c.png?v=1"]);
   await page.click("#doc a >> nth=0");
   await page.click("#doc a >> nth=1");
   assert.equal((await sent(page, "openRelative"))[0].href, "b.md");
@@ -313,6 +313,15 @@ test("開いている文書は、別のファイルを開けなくても消え�
   await page.evaluate(() => window.emit({ type: "error", message: "ファイルが見つかりません" }));
   assert.match(await page.textContent("#doc"), /本文/);
   assert.match(await page.textContent("#toast"), /見つかりません/);
+  await page.close();
+});
+
+test("HTML のコピーには、画面用の属性や内部の URL を含めない", async () => {
+  const page = await open("# 見出し\n\n![a](img/a.png) [b](b.md)");
+  await page.evaluate(() => { navigator.clipboard.writeText = (t) => { window.copied = t; return Promise.resolve(); }; });
+  await page.click("#btn-more");
+  await page.click('button[data-action="copy-html"]');
+  assert.equal((await page.evaluate(() => window.copied)).trim(), '<h1 id="見出し">見出し</h1>\n<p><img src="img/a.png" alt="a"> <a href="b.md">b</a></p>');
   await page.close();
 });
 
