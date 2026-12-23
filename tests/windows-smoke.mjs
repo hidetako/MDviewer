@@ -49,7 +49,7 @@ async function launch(...args) {
   const proc = spawn(exe, ["--no-update-check", ...args], {
     env: { ...process.env, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${PORT}` },
   });
-  proc.exited = new Promise((r) => proc.on("exit", r));
+  proc.exited = new Promise((r) => proc.on("exit", (code) => { console.log(`(終了 code=${code})`); r(); }));
   return { proc, page: await attach() };
 }
 function pressDialog(proc, button) {
@@ -173,6 +173,16 @@ try {
 } catch (e) {
   console.error(`NG  ${step}\n`, e);
   try { await current?.page.screenshot({ path: path.join(out, "failure.png") }); } catch { /* 画面が無い */ }
+  // 原因を追えるように、画面全体と関係するプロセスを残す
+  console.error(spawnSync("powershell", ["-NoProfile", "-Command", `
+    [Console]::OutputEncoding = [Text.Encoding]::UTF8
+    Get-CimInstance Win32_Process | Where-Object { $_.Name -match 'MdViewer|msedgewebview2' } | ForEach-Object { "$($_.ProcessId) $($_.CommandLine)" }
+    Get-Process MdViewer -ErrorAction SilentlyContinue | ForEach-Object { "window: '$($_.MainWindowTitle)' responding=$($_.Responding)" }
+    Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+    $b = [System.Windows.Forms.SystemInformation]::VirtualScreen
+    $i = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+    [System.Drawing.Graphics]::FromImage($i).CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
+    $i.Save('${path.join(out, "failure-desktop.png")}')`], { encoding: "utf8" }).output.join("\n"));
   spawnSync("taskkill", ["/F", "/T", "/IM", path.basename(exe)]);
   process.exit(1);
 }

@@ -247,6 +247,7 @@ jobs:
           npm install --no-save --no-package-lock --ignore-scripts playwright-core@1.56.1
           node tests/windows-smoke.mjs app/MdViewer.exe smoke-out
       - name: Update an installed copy (silent install, reopen the document, uninstall)
+        if: success() || failure()
         shell: pwsh
         run: |
           $doc = Join-Path $env:TEMP '更新 確認.md'
