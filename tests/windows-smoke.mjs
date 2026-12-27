@@ -190,9 +190,16 @@ try {
   assert.deepEqual(settings().recent.slice(0, 3), [other, third, doc]); // 保存した文書が先頭。別の窓の分も残る
   ok(step);
 
+  step = "次に起動したとき、前回の幅と連動の設定で始まる";
+  assert.equal(settings().tocWidth, 200);
+  current = await launch(other);
+  await current.page.waitForFunction(() => document.querySelector("#toc").getBoundingClientRect().width === 200 && !document.querySelector("#btn-sync").classList.contains("active"));
+  closeWindow(current.proc);
+  await Promise.race([current.proc.exited, sleep(15000).then(() => { throw new Error("終了しません"); })]);
+  ok(step);
+
   step = "テキストでないファイルは開かずに知らせる";
   current = await launch(file("画像.md", Buffer.concat([PNG, Buffer.alloc(8)])));
-  assert.equal(await current.page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--toc-width")), "200px");
   await current.page.waitForFunction(() => /テキストファイルではない/.test(document.querySelector("#doc").textContent));
   ok(step);
   current.proc.kill();
