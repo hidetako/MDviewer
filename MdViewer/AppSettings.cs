@@ -13,6 +13,12 @@ public sealed class AppSettings
     public string Theme { get; set; } = "light";
     public double Zoom { get; set; } = 1.0;
     public bool TocVisible { get; set; } = true;
+    /// <summary>編集欄とプレビューのスクロールを連動させる</summary>
+    public bool SyncScroll { get; set; } = true;
+    /// <summary>目次の幅 (px)</summary>
+    public int TocWidth { get; set; } = 260;
+    /// <summary>目次を除いた幅のうち、編集欄が占める割合</summary>
+    public double EditorRatio { get; set; } = 0.5;
     /// <summary>起動時に GitHub Releases の新版を確認する</summary>
     public bool UpdateCheck { get; set; } = true;
     /// <summary>「この版をスキップ」したタグ名 (例: v0.3.0)</summary>
@@ -54,6 +60,8 @@ public sealed class AppSettings
                 {
                     s.Recent = s.Recent.Where(p => !string.IsNullOrWhiteSpace(p)).Distinct(StringComparer.OrdinalIgnoreCase).Take(MaxRecent).ToList();
                     if (s.Zoom < 0.5 || s.Zoom > 3) s.Zoom = 1.0;
+                    if (s.TocWidth is < 120 or > 4000) s.TocWidth = 260;
+                    if (!(s.EditorRatio is >= 0.1 and <= 0.9)) s.EditorRatio = 0.5;
                     if (s.Theme != "dark" && s.Theme != "light") s.Theme = "light";
                     return s;
                 }
@@ -93,6 +101,9 @@ public sealed class AppSettings
         Theme = latest.Theme;
         Zoom = latest.Zoom;
         TocVisible = latest.TocVisible;
+        SyncScroll = latest.SyncScroll;
+        TocWidth = latest.TocWidth;
+        EditorRatio = latest.EditorRatio;
         UpdateCheck = latest.UpdateCheck;
         SkippedVersion = latest.SkippedVersion;
         Recent = latest.Recent;

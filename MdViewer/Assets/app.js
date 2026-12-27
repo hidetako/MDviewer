@@ -24,6 +24,9 @@
     theme: "light",
     zoom: 1,
     tocVisible: true,
+    syncScroll: true,   // 編集欄とプレビューのスクロールを連動させる
+    tocWidth: 260,      // 目次の幅 (px)
+    editorRatio: 0.5,   // 目次を除いた幅のうち、編集欄が占める割合
     updateCheck: true,
     recent: [],
     version: "",
@@ -164,6 +167,9 @@
     if (s.theme === "dark" || s.theme === "light") setTheme(s.theme, true);
     if (typeof s.zoom === "number" && s.zoom >= ZOOM_MIN && s.zoom <= ZOOM_MAX) setZoom(s.zoom, true);
     if (typeof s.tocVisible === "boolean") setTocVisible(s.tocVisible, true);
+    if (typeof s.syncScroll === "boolean") setSyncScroll(s.syncScroll, true);
+    if (typeof s.tocWidth === "number") setTocWidth(s.tocWidth);
+    if (typeof s.editorRatio === "number") setEditorRatio(s.editorRatio);
     if (typeof s.updateCheck === "boolean") { state.updateCheck = s.updateCheck; renderUpdateCheckMenu(); }
     if (Array.isArray(s.recent)) state.recent = s.recent;
   }
@@ -299,7 +305,7 @@
     renderCurrent(true);
     // 長い文書では描画の間隔を空けて、入力が重くならないようにする
     editDelay = Math.min(1000, Math.max(150, (performance.now() - t0) * 3));
-    showCaretInPreview();
+    if (state.syncScroll) showCaretInPreview();
   }
 
   function insertText(text) {
@@ -371,13 +377,15 @@
   });
 
   // --- 編集欄とプレビューの位置合わせ ---
-  // 折り返しを含む「各行の上端」を、同じ幅・同じ書体の見えない写しで測る
-  var lineTops = { key: null, tops: [0] };
+  // どちらの欄も [元の行番号, 上端位置] の一覧 (目印) に直し、行番号を仲立ちにして位置を合わせる
 
-  function editorLineTops() {
+  // 編集欄: 折り返しを含む「各行の上端」を、同じ幅・同じ書体の見えない写しで測る
+  var editorCache = { key: null, list: [] };
+
+  function editorAnchors() {
     var ta = $("#editor-text");
     var key = ta.clientWidth + "|" + state.zoom + "|" + ta.value;
-    if (lineTops.key === key) return lineTops.tops;
+    if (editorCache.key === key) return editorCache.list;
     var mirror = $("#editor-mirror");
     mirror.style.width = ta.clientWidth + "px";
     mirror.innerHTML = "";
@@ -388,11 +396,31 @@
       frag.appendChild(d);
     });
     mirror.appendChild(frag);
-    var tops = [];
-    for (var i = 0; i < mirror.children.length; i++) tops.push(mirror.children[i].offsetTop);
+    var list = Array.prototype.map.call(mirror.children, function (d, i) { return { line: i, top: d.offsetTop }; });
+    list.push({ line: list.length, top: ta.scrollHeight });
     mirror.innerHTML = "";
-    lineTops = { key: key, tops: tops };
-    return tops;
+    editorCache = { key: key, list: list };
+    return list;
+  }
+
+  // プレビュー: 各ブロックに付けた data-line から作る
+  var previewCache = { key: null, list: [] };
+
+  function previewAnchors() {
+    var content = $("#content");
+    var key = renderSeq + "|" + content.clientWidth + "|" + content.scrollHeight;
+    if (previewCache.key === key) return previewCache.list;
+    var offset = content.scrollTop - content.getBoundingClientRect().top;
+    var list = [{ line: 0, top: 0 }];
+    document.querySelectorAll("#doc [data-line]").forEach(function (el) {
+      var line = +el.getAttribute("data-line");
+      var top = el.getBoundingClientRect().top + offset;
+      var prev = list[list.length - 1];
+      if (line > prev.line && top >= prev.top) list.push({ line: line, top: top });
+    });
+    list.push({ line: Math.max(state.text.split("\n").length, list[list.length - 1].line + 1), top: content.scrollHeight });
+    previewCache = { key: key, list: list };
+    return list;
   }
 
   function lastIndexAtOrBefore(values, x) {
@@ -404,65 +432,154 @@
     return lo;
   }
 
-  // プレビュー側の [元の行番号, 上端位置] の一覧
-  function previewAnchors() {
-    var content = $("#content");
-    var offset = content.scrollTop - content.getBoundingClientRect().top;
-    var list = [{ line: 0, top: 0 }];
-    document.querySelectorAll("#doc [data-line]").forEach(function (el) {
-      var line = +el.getAttribute("data-line");
-      var top = el.getBoundingClientRect().top + offset;
-      var prev = list[list.length - 1];
-      if (line > prev.line && top >= prev.top) list.push({ line: line, top: top });
-    });
-    return list;
+  // 目印の間は比例で補う。from / to は "line" か "top"
+  function convert(list, from, to, x) {
+    var i = lastIndexAtOrBefore(list.map(function (a) { return a[from]; }), x);
+    var a = list[i], b = list[i + 1];
+    if (!b) return a[to];
+    var t = Math.min(1, Math.max(0, (x - a[from]) / Math.max(1e-6, b[from] - a[from])));
+    return a[to] + (b[to] - a[to]) * t;
   }
 
+  var EDGE = 16; // 画面の上端から、基準にする位置までの余白
+
   function previewTopLine() {
-    var content = $("#content"), list = previewAnchors(), y = content.scrollTop + 16;
-    if (content.scrollTop <= 0) return 0;
-    var i = lastIndexAtOrBefore(list.map(function (a) { return a.top; }), y);
-    var a = list[i], b = list[i + 1];
-    return b ? a.line + (b.line - a.line) * Math.min(1, (y - a.top) / Math.max(1, b.top - a.top)) : a.line;
+    var content = $("#content");
+    return content.scrollTop <= 0 ? 0 : convert(previewAnchors(), "top", "line", content.scrollTop + EDGE);
   }
 
   function scrollPreviewToLine(line) {
-    var content = $("#content"), list = previewAnchors();
-    if (line <= 0) { content.scrollTop = 0; return; }
-    var i = lastIndexAtOrBefore(list.map(function (a) { return a.line; }), line);
-    var a = list[i], b = list[i + 1] || { line: a.line + 1, top: content.scrollHeight };
-    content.scrollTop = a.top + (b.top - a.top) * Math.min(1, (line - a.line) / Math.max(1, b.line - a.line)) - 16;
+    $("#content").scrollTop = line <= 0 ? 0 : convert(previewAnchors(), "line", "top", line) - EDGE;
   }
 
-  var syncPaused = 0; // この時刻までは編集欄のスクロールにプレビューを追従させない
+  // --- 左右のスクロールの連動 ---
+  // 利用者が最後に触った欄だけが、もう一方を動かす。
+  // (動かされた側や、再描画で動いた側のスクロールには反応しない。互いに動かし合って揺れるのを防ぐ)
+  var activePane = null; // "editor" | "preview" | null
 
-  function moveEditorToLine(line) {
-    var ta = $("#editor-text"), tops = editorLineTops();
-    var n = Math.max(0, Math.min(line, tops.length - 1));
-    var pos = ta.value.split("\n").slice(0, n).join("\n").length + (n ? 1 : 0);
-    syncPaused = performance.now() + 200;
-    ta.setSelectionRange(pos, pos);
-    ta.scrollTop = n ? tops[n] - 16 : 0;
+  function pane(name) {
+    return name === "editor"
+      ? { el: $("#editor-text"), anchors: editorAnchors }
+      : { el: $("#content"), anchors: previewAnchors };
   }
 
-  $("#editor-text").addEventListener("scroll", function () {
-    if (performance.now() < syncPaused) return;
-    var ta = $("#editor-text"), content = $("#content");
-    if (ta.scrollTop + ta.clientHeight >= ta.scrollHeight - 2 && ta.scrollTop > 0) {
-      content.scrollTop = content.scrollHeight;
-      return;
-    }
-    var tops = editorLineTops(), y = ta.scrollTop + 16;
-    var i = lastIndexAtOrBefore(tops, y);
-    var h = (i + 1 < tops.length ? tops[i + 1] : tops[i] + 24) - tops[i];
-    scrollPreviewToLine(ta.scrollTop <= 0 ? 0 : i + Math.min(1, Math.max(0, (y - tops[i]) / h)));
+  function syncFrom(name) {
+    if (!state.editing || !state.syncScroll) return;
+    var src = pane(name), dst = pane(name === "editor" ? "preview" : "editor");
+    var max = src.el.scrollHeight - src.el.clientHeight, y = src.el.scrollTop;
+    if (y <= 0) { dst.el.scrollTop = 0; return; }
+    // ふだんは画面の上端どうしを合わせる。末尾の 1 画面分では基準を下端へ滑らかに移し、両方が同時に末尾へ着くようにする
+    var r = Math.min(1, Math.max(0, 1 - (max - y) / src.el.clientHeight));
+    if (max - y < 1.5) { dst.el.scrollTop = dst.el.scrollHeight; return; }
+    var line = convert(src.anchors(), "top", "line", y + EDGE + r * (src.el.clientHeight - EDGE));
+    dst.el.scrollTop = convert(dst.anchors(), "line", "top", line) - EDGE - r * (dst.el.clientHeight - EDGE);
+  }
+
+  ["editor", "preview"].forEach(function (name) {
+    var el = pane(name).el;
+    ["wheel", "pointerdown", "touchstart", "keydown"].forEach(function (type) {
+      el.addEventListener(type, function () { activePane = name; }, { capture: true, passive: true });
+    });
+    el.addEventListener("scroll", function () { if (activePane === name) syncFrom(name); });
   });
+
+  function setSyncScroll(v, silent) {
+    state.syncScroll = v;
+    $("#btn-sync").classList.toggle("active", v);
+    $("#btn-sync").setAttribute("aria-pressed", String(v));
+    if (v) syncFrom(activePane || "editor");
+    if (!silent) saveSettings({ syncScroll: v });
+  }
+
+  // 目次などから両方の欄をまとめて動かすときに使う
+  function moveEditorToLine(line) {
+    var ta = $("#editor-text"), list = editorAnchors();
+    var n = Math.max(0, Math.min(line, list.length - 2));
+    var pos = ta.value.split("\n").slice(0, n).join("\n").length + (n ? 1 : 0);
+    activePane = null;
+    ta.setSelectionRange(pos, pos);
+    ta.scrollTop = n ? list[n].top - EDGE : 0;
+  }
+
+  // --- 幅の調節 ---
+  var PANE_MIN = 120;
+  var WIDTH_DEFAULT = { toc: 260, editor: 0.5 };
+
+  function setTocWidth(px) {
+    var room = $("#layout").clientWidth - PANE_MIN * (state.editing ? 2 : 1) - 12;
+    state.tocWidth = Math.round(Math.max(PANE_MIN, Math.min(px, Math.max(PANE_MIN, room))));
+    document.documentElement.style.setProperty("--toc-width", state.tocWidth + "px");
+    $("#split-toc").setAttribute("aria-valuenow", String(state.tocWidth));
+  }
+
+  function setEditorRatio(ratio) {
+    state.editorRatio = Math.round(Math.max(0.1, Math.min(0.9, ratio)) * 1000) / 1000;
+    document.documentElement.style.setProperty("--editor-share", String(state.editorRatio * 100));
+    document.documentElement.style.setProperty("--preview-share", String(100 - state.editorRatio * 100));
+    $("#split-editor").setAttribute("aria-valuenow", String(Math.round(state.editorRatio * 100)));
+  }
+
+  // 境目を動かす。ドラッグ、左右キー、ダブルクリック (元の幅に戻す) に対応
+  function setupSplitter(el, opts) {
+    var startX = 0, start = 0, dragging = false;
+    function finish() {
+      if (!dragging) return;
+      dragging = false;
+      document.body.classList.remove("resizing");
+      if (opts.get() !== start) opts.save();
+      syncFrom(activePane || "editor"); // 折り返しが変わるので合わせ直す
+    }
+    el.addEventListener("pointerdown", function (ev) {
+      if (ev.button !== 0) return;
+      ev.preventDefault();
+      el.setPointerCapture(ev.pointerId);
+      dragging = true;
+      startX = ev.clientX;
+      start = opts.get();
+      document.body.classList.add("resizing");
+    });
+    el.addEventListener("pointermove", function (ev) {
+      if (dragging) opts.set(start + (ev.clientX - startX) / opts.unit());
+    });
+    el.addEventListener("pointerup", finish);
+    el.addEventListener("pointercancel", finish);
+    el.addEventListener("lostpointercapture", finish);
+    function change(value) {
+      opts.set(value);
+      opts.save();
+      syncFrom(activePane || "editor");
+    }
+    el.addEventListener("dblclick", function () { change(opts.initial); });
+    el.addEventListener("keydown", function (ev) {
+      var step = ev.key === "ArrowLeft" ? -20 : ev.key === "ArrowRight" ? 20 : 0;
+      if (!step || ev.ctrlKey || ev.altKey) return;
+      ev.preventDefault();
+      change(opts.get() + step / opts.unit());
+    });
+  }
+
+  setupSplitter($("#split-toc"), {
+    get: function () { return state.tocWidth; },
+    set: setTocWidth,
+    unit: function () { return 1; },
+    save: function () { saveSettings({ tocWidth: state.tocWidth }); },
+    initial: WIDTH_DEFAULT.toc,
+  });
+  setupSplitter($("#split-editor"), {
+    get: function () { return state.editorRatio; },
+    set: setEditorRatio,
+    unit: function () { return $("#editor").offsetWidth + $("#content").offsetWidth; },
+    save: function () { saveSettings({ editorRatio: state.editorRatio }); },
+    initial: WIDTH_DEFAULT.editor,
+  });
+
+  window.addEventListener("resize", function () { syncFrom(activePane || "editor"); });
 
   // 入力中の行がプレビューの画面外にあれば見える位置へ動かす
   function showCaretInPreview() {
     var ta = $("#editor-text"), content = $("#content");
     var line = ta.value.slice(0, ta.selectionStart).split("\n").length - 1;
-    var list = previewAnchors();
+    var list = previewAnchors().slice(0, -1);
     var a = list[lastIndexAtOrBefore(list.map(function (x) { return x.line; }), line)];
     if (a.top < content.scrollTop || a.top > content.scrollTop + content.clientHeight - 60) {
       content.scrollTop = Math.max(0, a.top - content.clientHeight / 3);
@@ -681,6 +798,10 @@
   $("#btn-open").addEventListener("click", function () { send({ type: "open" }); });
   $("#btn-save").addEventListener("click", function () { saveDocument(false); });
   $("#btn-edit").addEventListener("click", function () { setEditing(!state.editing); });
+  $("#btn-sync").addEventListener("click", function () {
+    setSyncScroll(!state.syncScroll);
+    toast(state.syncScroll ? "左右のスクロールを連動させます" : "左右を別々にスクロールできます");
+  });
   $("#btn-reload").addEventListener("click", function () { send({ type: "reload" }); });
   $("#btn-toc").addEventListener("click", function () { setTocVisible(!state.tocVisible); });
   $("#btn-theme").addEventListener("click", function () { setTheme(state.theme === "dark" ? "light" : "dark"); });
@@ -955,6 +1076,7 @@
     var content = $("#content"), box = content.getBoundingClientRect(), hit = r.getBoundingClientRect();
     if (hit.top < box.top + 20 || hit.bottom > box.bottom - 20) {
       content.scrollTop += hit.top - box.top - content.clientHeight / 2;
+      syncFrom("preview");
     }
     paintFind();
   }
@@ -1095,5 +1217,6 @@
   // ---------------------------------------------------------------- boot
   setTocVisible(true, true);
   setZoom(1, true);
+  setSyncScroll(true, true);
   send({ type: "ready" });
 })();

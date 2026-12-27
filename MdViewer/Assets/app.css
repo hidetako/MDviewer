@@ -7,6 +7,8 @@
   --accent: #0969da;
   --accent-bg: #ddf4ff;
   --toc-width: 260px;
+  --editor-share: 50;
+  --preview-share: 50;
   --font-ui: "Yu Gothic UI", "Meiryo UI", "Segoe UI", system-ui, sans-serif;
   --font-doc: -apple-system, "Segoe UI", "Yu Gothic UI", "Meiryo", "Hiragino Sans", "Noto Sans JP", sans-serif;
   --doc-scale: 1;
@@ -152,14 +154,40 @@ body[data-theme="dark"] ::highlight(find-current) { background-color: #c75a00; c
 /* ---- layout ---- */
 #layout { display: flex; flex: 1 1 auto; min-height: 0; }
 #toc {
-  flex: 0 0 var(--toc-width);
+  flex: 0 0 min(var(--toc-width), 70vw);
   overflow: auto;
-  border-right: 1px solid var(--border);
   background: var(--panel);
   padding: 10px 6px 24px;
   font-size: 12.5px;
 }
-body.toc-hidden #toc, #toc:empty { display: none; }
+body.toc-hidden #toc, #toc:empty, body.toc-hidden #split-toc, #toc:empty + #split-toc, body:not(.editing) #split-editor { display: none; }
+body:not(.editing) #btn-sync { display: none; }
+body.editing #toc { flex-basis: min(var(--toc-width), calc(100vw - 252px)); }
+
+/* ---- 境目 (ドラッグで幅を変える) ---- */
+.splitter {
+  position: relative;
+  flex: 0 0 6px;
+  cursor: col-resize;
+  background: var(--panel);
+  border-left: 1px solid var(--border);
+  border-right: 1px solid var(--border);
+  touch-action: none;
+}
+.splitter::after {          /* つまむ場所の印 */
+  content: "";
+  position: absolute;
+  top: calc(50% - 14px);
+  left: 1px;
+  width: 2px;
+  height: 28px;
+  border-radius: 1px;
+  background: var(--muted);
+  opacity: .6;
+}
+.splitter:hover, .splitter:focus-visible, body.resizing .splitter:active { background: var(--accent); outline: none; }
+.splitter:hover::after, .splitter:focus-visible::after { background: #fff; opacity: 1; }
+body.resizing { cursor: col-resize; user-select: none; }
 #toc a {
   display: block;
   color: var(--fg);
@@ -184,10 +212,9 @@ body.toc-hidden #toc, #toc:empty { display: none; }
 #editor {
   position: relative;
   overflow: hidden;
-  flex: 1 1 0;              /* 目次を除いた幅をプレビューと半分ずつ */
-  min-width: 220px;
+  flex: var(--editor-share) 1 0;   /* 目次を除いた幅を、プレビューと分け合う */
+  min-width: 120px;
   display: flex;
-  border-right: 1px solid var(--border);
   background: var(--bg);
 }
 #editor[hidden] { display: none; }
@@ -214,9 +241,9 @@ body.toc-hidden #toc, #toc:empty { display: none; }
 }
 #editor-mirror { position: absolute; top: 0; left: 0; padding: 16px 18px; visibility: hidden; pointer-events: none; }
 #editor-text::placeholder { color: var(--muted); }
-body.editing #content { flex: 1 1 0; }
+body.editing #content { flex: var(--preview-share) 1 0; min-width: 120px; }
 body.editing #doc { max-width: none; padding: 24px 32px 80px; }
-@media (max-width: 960px) { body.editing #toc { display: none; } }
+@media (max-width: 640px) { body.editing #toc, body.editing #split-toc { display: none; } }
 #doc {
   max-width: 920px;
   margin: 0 auto;
@@ -297,7 +324,7 @@ body.editing #doc { max-width: none; padding: 24px 32px 80px; }
 
 /* ---- print ---- */
 @media print {
-  #toolbar, #find-bar, #toc, #editor, #update-banner, #drop-overlay, #toast { display: none !important; }
+  #toolbar, #find-bar, #toc, .splitter, #editor, #update-banner, #drop-overlay, #toast { display: none !important; }
   html, body, #layout, #content { overflow: visible !important; height: auto !important; display: block !important; }
   html, body, #content { background: #fff !important; }
   #doc, body.editing #doc { max-width: none; padding: 0; font-size: 11pt; }

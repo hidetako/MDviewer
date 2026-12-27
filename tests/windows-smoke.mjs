@@ -153,6 +153,23 @@ try {
   await page.screenshot({ path: path.join(out, "light-view.png") });
   ok(step);
 
+  step = "プレビューのスクロールに編集欄が追従し、連動の入切と幅を覚える";
+  await page.keyboard.press("Control+e");
+  const area = await page.locator("#content").boundingBox();
+  await page.mouse.move(area.x + area.width / 2, area.y + area.height / 2);
+  await page.mouse.wheel(0, 900);
+  await page.waitForFunction(() => document.querySelector("#editor-text").scrollTop > 200);
+  await page.click("#btn-sync");
+  await until(() => settings().syncScroll === false, "連動の設定の保存");
+  const grip = await page.locator("#split-toc").boundingBox();
+  await page.mouse.move(grip.x + 3, grip.y + 200);
+  await page.mouse.down();
+  await page.mouse.move(grip.x - 57, grip.y + 200, { steps: 4 });
+  await page.mouse.up();
+  await until(() => settings().tocWidth === 200, "目次の幅の保存");
+  await page.keyboard.press("Control+e");
+  ok(step);
+
   step = "設定と履歴は、別のウィンドウの分を消さない";
   const third = file("三つ目.md", "# 三つ目\n");
   const second = spawn(exe, ["--no-update-check", third]);
@@ -171,6 +188,14 @@ try {
   await Promise.race([proc.exited, sleep(15000).then(() => { throw new Error("終了しません"); })]);
   assert.match(fs.readFileSync(other, "utf8"), /最後の一行$/);
   assert.deepEqual(settings().recent.slice(0, 3), [other, third, doc]); // 保存した文書が先頭。別の窓の分も残る
+  ok(step);
+
+  step = "次に起動したとき、前回の幅と連動の設定で始まる";
+  assert.equal(settings().tocWidth, 200);
+  current = await launch(other);
+  await current.page.waitForFunction(() => document.querySelector("#toc").getBoundingClientRect().width === 200 && !document.querySelector("#btn-sync").classList.contains("active"));
+  closeWindow(current.proc);
+  await Promise.race([current.proc.exited, sleep(15000).then(() => { throw new Error("終了しません"); })]);
   ok(step);
 
   step = "テキストでないファイルは開かずに知らせる";
