@@ -221,30 +221,169 @@ test("図の途中まで書いた状態でも、前の図と誤りの知らせ�
   await page.close();
 });
 
-test("編集欄をスクロールすると、プレビューが同じ場所を映す", async () => {
-  const text = Array.from({ length: 60 }, (_, i) => `## 節${i}\n\n` + "長い文章。".repeat((i % 7) * 12 + 1)).join("\n\n");
-  const page = await open(text, { edit: true });
-  await settle(page);
-  await page.$eval("#editor-text", (t) => { t.scrollTop = t.scrollHeight * 0.5; });
-  await settle(page);
-  const [inEditor, inPreview] = await page.evaluate(() => {
-    const ta = document.querySelector("#editor-text"), mirror = document.querySelector("#editor-mirror");
-    mirror.style.width = ta.clientWidth + "px";
-    const lines = ta.value.split("\n");
-    mirror.innerHTML = "";
-    let shown = "";
-    for (const l of lines) {
-      const d = document.createElement("div");
-      d.textContent = l || "\u200b";
-      mirror.appendChild(d);
-      if (d.offsetTop <= ta.scrollTop + 20 && l.startsWith("## ")) shown = l.slice(3);
+// 左右の欄で、画面の上端にかかっている見出し
+const headings = (page) => page.evaluate(() => {
+  const ta = document.querySelector("#editor-text"), mirror = document.querySelector("#editor-mirror");
+  mirror.style.width = ta.clientWidth + "px";
+  let editor = "";
+  for (const l of ta.value.split("\n")) {
+    const d = document.createElement("div");
+    d.textContent = l || "\u200b";
+    mirror.appendChild(d);
+    if (d.offsetTop <= ta.scrollTop + 20 && l.startsWith("## ")) editor = l.slice(3);
+  }
+  mirror.innerHTML = "";
+  const top = document.querySelector("#content").getBoundingClientRect().top;
+  const preview = [...document.querySelectorAll("#doc h2")].filter((h) => h.getBoundingClientRect().top <= top + 24).at(-1)?.textContent;
+  return { editor, preview };
+});
+const tops = (page) => page.evaluate(() => ["#editor-text", "#content"].map((q) => Math.round(document.querySelector(q).scrollTop)));
+const atEnd = (page) => page.evaluate(() => ["#editor-text", "#content"].map((q) => { const e = document.querySelector(q); return e.scrollHeight - e.clientHeight - e.scrollTop < 2; }));
+async function wheel(page, selector, dy, times = 1) {
+  const box = await page.locator(selector).boundingBox();
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  for (let i = 0; i < times; i++) { await page.mouse.wheel(0, dy); await page.waitForTimeout(30); }
+  await page.waitForTimeout(200);
+}
+// 左右で行の高さの比がばらつく文書 (長い段落、表、コード)
+const UNEVEN = Array.from({ length: 60 }, (_, i) => `## 節${i}\n\n` + (i % 5 === 0 ? "|a|b|\n|-|-|\n" + "|1|2|\n".repeat(8) : i % 5 === 1 ? "```\n" + "code\n".repeat(10) + "```" : "長い文章。".repeat((i % 7) * 12 + 1))).join("\n\n");
+
+for (const [name, from, to] of [["編集欄", "#editor-text", 1], ["プレビュー", "#content", 0]]) {
+  test(`連動: ${name}をスクロールすると、もう一方が同じ場所を映す`, async () => {
+    const page = await open(UNEVEN, { edit: true });
+    await settle(page);
+    for (let i = 0; i < 4; i++) {
+      await wheel(page, from, 700, 3);
+      const h = await headings(page);
+      assert.equal(h.preview, h.editor);
+      // 動かされた側が動かし返して揺れない
+      const before = await tops(page);
+      await page.waitForTimeout(200);
+      assert.deepEqual(await tops(page), before);
     }
-    mirror.innerHTML = "";
-    const top = document.querySelector("#content").getBoundingClientRect().top;
-    const hs = [...document.querySelectorAll("#doc h2")].filter((h) => h.getBoundingClientRect().top <= top + 24);
-    return [shown, hs.at(-1).textContent];
+    await wheel(page, from, 100000, 2);
+    assert.deepEqual(await atEnd(page), [true, true]);
+    await wheel(page, from, -100000, 2);
+    assert.deepEqual(await tops(page), [0, 0]);
+    await page.close();
   });
-  assert.equal(inPreview, inEditor);
+}
+
+test("連動: 触る側を交互に替えても合い続け、少しの操作で大きく飛ばない", async () => {
+  const page = await open(UNEVEN, { edit: true });
+  await settle(page);
+  await wheel(page, "#content", 900, 3);
+  await wheel(page, "#editor-text", 300);
+  await wheel(page, "#content", -300);
+  const h = await headings(page);
+  assert.equal(h.preview, h.editor);
+  // 末尾まで少しずつ送り、相手側の 1 回の動きが画面の高さを超えないことを見る
+  let last = await tops(page);
+  for (let i = 0; i < 60 && !(await atEnd(page))[1]; i++) {
+    await page.mouse.move(1100, 400);
+    await page.mouse.wheel(0, 250);
+    await page.waitForTimeout(40);
+    const now = await tops(page);
+    assert.ok(now[0] >= last[0] - 1, "逆戻りしない");
+    assert.ok(now[0] - last[0] < 700, `飛び ${last[0]} → ${now[0]}`);
+    last = now;
+  }
+  await page.close();
+});
+
+test("連動を切ると左右を別々に動かせ、入れ直すと合う", async () => {
+  const page = await open(UNEVEN, { edit: true });
+  await settle(page);
+  await wheel(page, "#content", 1500);
+  await page.click("#btn-sync");
+  assert.deepEqual((await sent(page, "settings")).at(-1).settings, { syncScroll: false });
+  const [editorTop, previewTop] = await tops(page);
+  await wheel(page, "#content", 1500);
+  assert.equal((await tops(page))[0], editorTop);
+  await wheel(page, "#editor-text", -100000);
+  assert.ok((await tops(page))[1] > previewTop + 1000);
+  // 書き込んでもプレビューの位置は動かない
+  const kept = (await tops(page))[1];
+  await page.focus("#editor-text");
+  await page.keyboard.type("x");
+  await settle(page);
+  assert.equal((await tops(page))[1], kept);
+  await wheel(page, "#content", 300);
+  await page.click("#btn-sync");
+  await page.waitForTimeout(100);
+  const h = await headings(page);
+  assert.equal(h.preview, h.editor);
+  await page.close();
+});
+
+test("目次・編集欄・プレビューの幅を、ドラッグとキーで変えられる", async () => {
+  const page = await open(UNEVEN, { edit: true });
+  const widths = () => page.evaluate(() => ["#toc", "#editor", "#content"].map((q) => Math.round(document.querySelector(q).getBoundingClientRect().width)));
+  const drag = async (selector, dx) => {
+    const b = await page.locator(selector).boundingBox();
+    await page.mouse.move(b.x + 3, 400);
+    await page.mouse.down();
+    await page.mouse.move(b.x + 3 + dx, 400, { steps: 5 });
+    await page.mouse.up();
+  };
+  const [toc0, ed0, pv0] = await widths();
+  assert.equal(toc0, 260);
+  assert.ok(Math.abs(ed0 - pv0) <= 1);
+  await drag("#split-toc", 100);
+  assert.equal((await widths())[0], 360);
+  assert.deepEqual((await sent(page, "settings")).at(-1).settings, { tocWidth: 360 });
+  const [, ed1, pv1] = await widths();
+  await drag("#split-editor", -150);
+  const [toc2, ed2, pv2] = await widths();
+  assert.equal(toc2, 360);
+  assert.ok(Math.abs(ed1 - 150 - ed2) <= 2 && Math.abs(pv1 + 150 - pv2) <= 2, `${ed1},${pv1} → ${ed2},${pv2}`);
+  assert.ok("editorRatio" in (await sent(page, "settings")).at(-1).settings);
+  // 行きすぎても、どの欄も消えない
+  await drag("#split-toc", 3000);
+  await drag("#split-editor", -3000);
+  assert.ok(Math.min(...(await widths())) >= 100, String(await widths()));
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  await page.dblclick("#split-toc");
+  await page.dblclick("#split-editor");
+  const [toc3, ed3, pv3] = await widths();
+  assert.equal(toc3, 260);
+  assert.ok(Math.abs(ed3 - pv3) <= 1);
+  await page.focus("#split-toc");
+  await page.keyboard.press("ArrowRight");
+  assert.equal((await widths())[0], 280);
+  await page.close();
+});
+
+test("幅を変えたあとも左右の位置が合い、前回の幅で始まる", async () => {
+  const page = await open(UNEVEN, { edit: true });
+  await settle(page);
+  await wheel(page, "#content", 800, 4);
+  const b = await page.locator("#split-editor").boundingBox();
+  await page.mouse.move(b.x + 3, 400);
+  await page.mouse.down();
+  await page.mouse.move(b.x + 200, 400, { steps: 4 });
+  await page.mouse.up();
+  await page.waitForTimeout(150);
+  const h = await headings(page);
+  assert.equal(h.preview, h.editor);
+  await page.evaluate(() => window.emit({ type: "init", version: "t", settings: { tocWidth: 200, editorRatio: 0.3, syncScroll: false } }));
+  const [toc, share, on] = await page.evaluate(() => {
+    const w = (q) => document.querySelector(q).getBoundingClientRect().width;
+    return [w("#toc"), w("#editor") / (w("#editor") + w("#content")), document.querySelector("#btn-sync").classList.contains("active")];
+  });
+  assert.equal(toc, 200);
+  assert.ok(Math.abs(share - 0.3) < 0.01);
+  assert.equal(on, false);
+  await page.close();
+});
+
+test("閲覧だけのときは、連動ボタンと編集欄の境目を出さない", async () => {
+  const page = await open("# a");
+  assert.equal(await page.isVisible("#btn-sync"), false);
+  assert.equal(await page.isVisible("#split-editor"), false);
+  assert.equal(await page.isVisible("#split-toc"), true);
+  await page.keyboard.press("Control+b");
+  assert.equal(await page.isVisible("#split-toc"), false);
   await page.close();
 });
 

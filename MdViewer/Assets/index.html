@@ -23,6 +23,7 @@
   <button id="btn-reload" title="再読み込み (F5)">再読込</button>
   <span class="sep"></span>
   <button id="btn-edit" title="編集モード切替 (Ctrl+E)">編集</button>
+  <button id="btn-sync" title="編集欄とプレビューのスクロールを連動させる / させない">連動</button>
   <button id="btn-toc" title="目次の表示/非表示 (Ctrl+B)">目次</button>
   <button id="btn-theme" title="ライト/ダーク切替 (Ctrl+D)">テーマ</button>
   <button id="btn-zoom-out" title="文字を小さく (Ctrl+-)">A-</button>
@@ -74,10 +75,12 @@
 
 <div id="layout">
   <nav id="toc" aria-label="目次"></nav>
+  <div id="split-toc" class="splitter" role="separator" aria-orientation="vertical" aria-label="目次の幅" tabindex="0" title="ドラッグで幅を変える (ダブルクリックで元に戻す)"></div>
   <section id="editor" hidden>
     <textarea id="editor-text" aria-label="Markdown の編集" spellcheck="false" wrap="soft" placeholder="# タイトル&#10;&#10;ここに Markdown を入力すると右側にプレビューが表示されます。&#10;Ctrl+S で保存、Ctrl+E でプレビューのみに戻ります。"></textarea>
     <div id="editor-mirror" aria-hidden="true"></div>
   </section>
+  <div id="split-editor" class="splitter" role="separator" aria-orientation="vertical" aria-label="編集欄とプレビューの幅" tabindex="0" title="ドラッグで幅を変える (ダブルクリックで半分ずつに戻す)"></div>
   <main id="content" tabindex="0">
     <article id="doc" class="markdown-body">
       <div class="empty-state">

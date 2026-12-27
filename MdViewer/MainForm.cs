@@ -336,6 +336,9 @@ public sealed class MainForm : Form
                 theme = _settings.Theme,
                 zoom = _settings.Zoom,
                 tocVisible = _settings.TocVisible,
+                syncScroll = _settings.SyncScroll,
+                tocWidth = _settings.TocWidth,
+                editorRatio = _settings.EditorRatio,
                 updateCheck = _settings.UpdateCheck,
                 recent = _settings.Recent,
             },
@@ -349,6 +352,9 @@ public sealed class MainForm : Form
             if (st.TryGetProperty("theme", out var th) && th.GetString() is ("light" or "dark") and var theme) s.Theme = theme;
             if (st.TryGetProperty("zoom", out var z) && z.TryGetDouble(out var zoom) && zoom is >= 0.5 and <= 3) s.Zoom = zoom;
             if (st.TryGetProperty("tocVisible", out var tv) && tv.ValueKind is JsonValueKind.True or JsonValueKind.False) s.TocVisible = tv.GetBoolean();
+            if (st.TryGetProperty("syncScroll", out var ss) && ss.ValueKind is JsonValueKind.True or JsonValueKind.False) s.SyncScroll = ss.GetBoolean();
+            if (st.TryGetProperty("tocWidth", out var tw) && tw.TryGetInt32(out var width) && width is >= 120 and <= 4000) s.TocWidth = width;
+            if (st.TryGetProperty("editorRatio", out var er) && er.TryGetDouble(out var ratio) && ratio is >= 0.1 and <= 0.9) s.EditorRatio = ratio;
             if (st.TryGetProperty("updateCheck", out var uc) && uc.ValueKind is JsonValueKind.True or JsonValueKind.False) s.UpdateCheck = uc.GetBoolean();
         });
     }

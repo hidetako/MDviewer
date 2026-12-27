@@ -153,6 +153,23 @@ try {
   await page.screenshot({ path: path.join(out, "light-view.png") });
   ok(step);
 
+  step = "プレビューのスクロールに編集欄が追従し、連動の入切と幅を覚える";
+  await page.keyboard.press("Control+e");
+  const area = await page.locator("#content").boundingBox();
+  await page.mouse.move(area.x + area.width / 2, area.y + area.height / 2);
+  await page.mouse.wheel(0, 900);
+  await page.waitForFunction(() => document.querySelector("#editor-text").scrollTop > 200);
+  await page.click("#btn-sync");
+  await until(() => settings().syncScroll === false, "連動の設定の保存");
+  const grip = await page.locator("#split-toc").boundingBox();
+  await page.mouse.move(grip.x + 3, grip.y + 200);
+  await page.mouse.down();
+  await page.mouse.move(grip.x - 57, grip.y + 200, { steps: 4 });
+  await page.mouse.up();
+  await until(() => settings().tocWidth === 200, "目次の幅の保存");
+  await page.keyboard.press("Control+e");
+  ok(step);
+
   step = "設定と履歴は、別のウィンドウの分を消さない";
   const third = file("三つ目.md", "# 三つ目\n");
   const second = spawn(exe, ["--no-update-check", third]);
@@ -175,6 +192,7 @@ try {
 
   step = "テキストでないファイルは開かずに知らせる";
   current = await launch(file("画像.md", Buffer.concat([PNG, Buffer.alloc(8)])));
+  assert.equal(await current.page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--toc-width")), "200px");
   await current.page.waitForFunction(() => /テキストファイルではない/.test(document.querySelector("#doc").textContent));
   ok(step);
   current.proc.kill();
